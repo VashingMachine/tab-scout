@@ -151,11 +151,6 @@ enum SearchResultBuilder {
         if typedFirst { rows += typedRows }
         rows += tabs.map(SearchRow.tab)
         if query.isEmpty { rows.append(.newTab(.defaultPage)) }
-        let recent = pages == nil ? history.recentSearches(query: query, now: now) : []
-        if !recent.isEmpty {
-            rows.append(.section(.recent))
-            rows += recent.map(SearchRow.recentSearch)
-        }
         var seenURLs = Set((tabs + typedRows.compactMap { if case .tab(let tab) = $0 { return tab }; return nil })
             .compactMap { HistoryIdentity.url($0.url) })
         let openByURL = openTabs ?? OpenTabLookup(allTabs)
@@ -165,9 +160,15 @@ enum SearchResultBuilder {
             if let open = openByURL.tab(for: key) { return open == activeTab ? nil : .tab(open) }
             return .history(visit)
         }
+        // Visited pages come before earlier searches: a page is picked more often than a search is repeated.
         if !browsing.isEmpty {
             rows.append(.section(.history))
             rows += browsing
+        }
+        let recent = pages == nil ? history.recentSearches(query: query, now: now) : []
+        if !recent.isEmpty {
+            rows.append(.section(.recent))
+            rows += recent.map(SearchRow.recentSearch)
         }
         if !query.isEmpty && !typedFirst { rows += typedRows }
         var seenQueries = Set(recent.map { HistoryIdentity.query($0.query) })

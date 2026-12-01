@@ -290,6 +290,11 @@ struct HistoryRankingTests {
         expect(rows("swift", visits: [oldTitle]).contains(.history(oldTitle)),
                "A closed historical destination opens through a history row")
         expect(SearchRow.history(oldTitle).destination == .url(oldTitle.url), "History rows resolve to their visited URL")
+        let sections = rows("swift", visits: [oldTitle], searches: [search("swift docs")], suggestions: ["swift tools"])
+        expect(sections == [.section(.history), .history(oldTitle), .section(.recent), .recentSearch(search("swift docs")),
+                            .newTab(.search("swift")), .section(.google), .suggestion("swift tools")],
+               "Visited pages are listed above earlier searches, then the typed text and Google's suggestions")
+        expect(ResultNavigation.first(in: sections) == 1, "Enter initially opens the best visited page, not an earlier search")
         expect(SearchRow.recentSearch(search("swift docs")).destination == .search("swift docs"),
                "Recent search rows execute the saved query")
         expect(SearchRow.suggestion("swift tools").destination == .search("swift tools"),

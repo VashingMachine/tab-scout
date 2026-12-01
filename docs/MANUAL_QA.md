@@ -16,9 +16,9 @@ Use a throwaway Safari window and public fixture queries. Record the build revis
 
 ## Rows And Selection
 
-1. Populate public fixture data with an open tab, a remembered search, a visited URL, and a Google prediction. Confirm open tabs appear first without a heading and that **Recent Searches**, **History**, and **Google Suggestions** are distinguishable.
+1. Populate public fixture data with an open tab, a remembered search, a visited URL, and a Google prediction. Confirm open tabs appear first without a heading and that **History**, **Recent Searches**, and **Google Suggestions** follow in that order and are distinguishable.
 2. Press Up/Down across each boundary. Headers must not become selected or perform an action on Enter or mouse click. At the list ends, selection must remain on an actionable row.
-3. Before manual navigation, matching open tabs should remain the default action where present. Without a local tab/history/search match, verify the explicit new-search action stays selected rather than silently changing to an arriving prediction. Recent searches and history may be the initial default when they match.
+3. Before manual navigation, matching open tabs should remain the default action where present. Without a local tab/history/search match, verify the explicit new-search action stays selected rather than silently changing to an arriving prediction. With no matching open tab, the best history match is the initial default, and a recent search only when no history matches.
 4. Move to a particular result before Google returns or history refreshes. The same logical result must remain selected after rows change. Press Enter and confirm the originally chosen target is activated.
 5. Type a new query while a request for the old query is pending. Old suggestions must not appear under the new query. Close the panel during a request; a callback must not reopen it.
 6. Check light/dark appearance, Retina icons, long Unicode queries/titles, narrow window dimensions, and scrolling. Headers, clock/search icons, real timestamps, favicons, and truncated text must not overlap or shift row geometry.

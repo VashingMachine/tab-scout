@@ -85,7 +85,7 @@ With [Task](https://taskfile.dev) installed, `task deploy` runs the tests before
 - Escape or Cmd+T dismisses the palette without changing tabs.
 - The refresh button updates results. Settings and permission checks are available from the menu bar.
 
-Open tabs come first without a heading; Recent Searches, History, and Google Suggestions have their own sections. Match quality comes first; recent and repeated local use, and how recently you viewed a tab, improve comparable matches. A tab you chose repeatedly for the same text comes first. See [Ranking Policy](docs/SAFARI_SEARCH.md#ranking-policy) for every signal and weight. Open tabs stay prominent to reduce duplicates, and arriving predictions do not move a selection you have already navigated.
+Open tabs come first without a heading; History, Recent Searches, and Google Suggestions follow in that order, each in its own section. Match quality comes first; recent and repeated local use, and how recently you viewed a tab, improve comparable matches. A tab you chose repeatedly for the same text comes first. See [Ranking Policy](docs/SAFARI_SEARCH.md#ranking-policy) for every signal and weight. Open tabs stay prominent to reduce duplicates, and arriving predictions do not move a selection you have already navigated.
 
 ## Privacy And Limits
 

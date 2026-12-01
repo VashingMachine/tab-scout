@@ -54,7 +54,7 @@ This is Tab Scout's implemented policy, not Apple's proprietary ranking:
 1. Preserve match quality as the dominant signal: exact normalized title, query, or host matches first, then strong prefixes, then weaker token matches. A frequently visited unrelated result must not outrank a relevant match.
 2. Keep matching open tabs prominent so the core workflow avoids duplicate tabs. Deduplicate equivalent history URLs against open-tab destinations, retaining available history signals for ranking rather than displaying duplicates.
 3. Within comparable matches, boost recently and repeatedly accepted Tab Scout choices and recent/frequent Safari visits. Bound frequency so very old high-count history does not dominate forever. Use deterministic ties.
-4. Merge duplicate recent search phrases across imported Google search-result URLs and Tab Scout actions. Prefer local history provenance and a real timestamp over an identical remote prediction.
+4. Merge duplicate recent search phrases across imported Google search-result URLs and Tab Scout actions. Prefer local history provenance and a real timestamp over an identical remote prediction. List visited pages above recent searches: a page is opened again more often than a search is repeated.
 5. Show remaining Google predictions in provider order after relevant local matches. Keep explicit search/new-tab actions available. Late network responses must not silently move an already navigated selection.
 6. Limit recent searches, history URLs, and predictions while keeping all matching open tabs reachable. Avoid remote requests for empty input, obvious URLs, credentials, or local addresses; keep results usable when offline or suggestions are disabled.
 
