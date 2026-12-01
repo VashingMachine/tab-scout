@@ -150,6 +150,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     private var enabled = UserDefaults.standard.object(forKey: "CaptureEnabled") as? Bool ?? true {
         didSet { UserDefaults.standard.set(enabled, forKey: "CaptureEnabled") }
     }
+    /// Whether the palette and Settings are dressed for Christmas; kept across launches.
+    private var christmas = UserDefaults.standard.bool(forKey: "ChristmasTheme") {
+        didSet { if !preview { UserDefaults.standard.set(christmas, forKey: "ChristmasTheme") } }
+    }
+    /// The Christmas theme's snow, lights, drift and hat on the palette, hidden while the theme is off.
+    private var ornaments: [ChristmasOrnament] = []
     private var workspaceObserver: NSObjectProtocol?
     private var terminationObserver: NSObjectProtocol?
     private var keyMonitor: Any?
@@ -746,6 +752,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         profileAura = ProfileAuraView()
         profileAura.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(profileAura)
+        let snow = SnowfallView()
+        background.addSubview(snow)
 
         // A launcher-style bar: the system search field keeps its magnifier at 13 pt whatever its font,
         // so the symbol is drawn beside a plain field at the text's own size.
@@ -755,6 +763,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         glass.contentTintColor = .secondaryLabelColor
         glass.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(glass)
+        let hat = SantaHatView()
+        background.addSubview(hat)
         searchField = NSTextField()
         searchField.placeholderString = "Search tabs or enter an address"
         searchField.font = searchFont
@@ -780,6 +790,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         line.boxType = .separator
         line.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(line)
+        let drift = SnowDriftView()
+        background.addSubview(drift)
 
         table = NSTableView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result"))
@@ -841,7 +853,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         profileDots.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(profileDots)
         footerBeforeDots = footer.trailingAnchor.constraint(lessThanOrEqualTo: profileDots.leadingAnchor, constant: -12)
+        let lights = FairyLightsView()
+        background.addSubview(lights)
+        ornaments = [snow, hat, drift, lights]
+        for ornament in ornaments {
+            ornament.translatesAutoresizingMaskIntoConstraints = false
+            ornament.isHidden = !christmas
+        }
         NSLayoutConstraint.activate([
+            snow.topAnchor.constraint(equalTo: background.topAnchor),
+            snow.bottomAnchor.constraint(equalTo: background.bottomAnchor),
+            snow.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            snow.trailingAnchor.constraint(equalTo: background.trailingAnchor),
+            lights.topAnchor.constraint(equalTo: background.topAnchor),
+            lights.leadingAnchor.constraint(equalTo: background.leadingAnchor),
+            lights.trailingAnchor.constraint(equalTo: background.trailingAnchor),
+            lights.heightAnchor.constraint(equalToConstant: FairyLightsView.height),
+            // The hat sits on the top left of the magnifier's lens.
+            hat.centerXAnchor.constraint(equalTo: glass.centerXAnchor, constant: -2),
+            hat.centerYAnchor.constraint(equalTo: glass.centerYAnchor, constant: -10),
+            drift.bottomAnchor.constraint(equalTo: line.topAnchor, constant: 0.5),
+            drift.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 10),
+            drift.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -10),
+            drift.heightAnchor.constraint(equalToConstant: SnowDriftView.height),
             profileAura.topAnchor.constraint(equalTo: background.topAnchor),
             profileAura.bottomAnchor.constraint(equalTo: background.bottomAnchor),
             profileAura.leadingAnchor.constraint(equalTo: background.leadingAnchor),
@@ -977,12 +1011,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
            let position = Double(CommandLine.arguments[index + 1]) {
             applyProfilePosition(position)
         }
+        // --live saves the palette as it is on screen instead: the real glass, and whatever is moving where it has
+        // moved to. The palette shows for a moment, without taking the keyboard.
+        if CommandLine.arguments.contains("--live") {
+            panel.alphaValue = 1
+            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+            capture(panel, to: url)
+            return NSApp.terminate(nil)
+        }
         view.displayIfNeeded()
         var image = view.bitmapImageRepForCachingDisplay(in: view.bounds)
-        if profileState == nil, let image {
+        if profileState == nil, !christmas, let image {
             view.cacheDisplay(in: view.bounds, to: image)
         } else {
-            // Drawing views alone leaves out the profile's colors, which are layers. The glass cannot be drawn
+            // Drawing views alone leaves out the profile's colors and the Christmas theme, which are layers. The glass cannot be drawn
             // offscreen, so plain gray stands in for it under the layers of everything on it.
             let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             image = ProfileArt.render(view.bounds.size, scale: panel.backingScaleFactor) { context in
@@ -993,7 +1035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                     context.translateBy(x: subview.frame.minX, y: subview.frame.minY)
                     // The profile's colors are layers, which render directly; text on the glass is vibrant, which only
                     // drawing shows.
-                    if subview === profileAura || subview === profilePill {
+                    if subview === profileAura || subview === profilePill || subview is ChristmasOrnament {
                         subview.layer?.render(in: context)
                     } else if let drawn = subview.bitmapImageRepForCachingDisplay(in: subview.bounds) {
                         subview.cacheDisplay(in: subview.bounds, to: drawn)
@@ -1014,13 +1056,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         // SwiftUI lays the page out over a few turns of the run loop.
         RunLoop.main.run(until: Date().addingTimeInterval(1.5))
         performPreviewDrags(in: window)
+        capture(window, to: url)
+        NSApp.terminate(nil)
+    }
+
+    /// Saves a picture of one of Tab Scout's own windows as it is on screen.
+    private func capture(_ window: NSWindow, to url: URL) {
         // CGWindowListCreateImage, which newer SDKs no longer declare: this window alone, at full resolution.
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
            let image = unsafeBitCast(symbol, to: Capture.self)(.null, 1 << 3, UInt32(window.windowNumber), 1 << 0 | 1 << 3)?.takeRetainedValue() {
             try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: url)
         }
-        NSApp.terminate(nil)
     }
 
     /// --drag "480,683>560,620;347,748" presses the mouse at each first point, drags to the second when there is one
@@ -2907,6 +2954,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         }
     }
 
+    /// Dresses the palette and Settings for Christmas, or back. A preview shows it without keeping the choice.
+    private func setChristmas(_ wanted: Bool) {
+        christmas = wanted
+        ornaments.forEach { $0.isHidden = !wanted }
+        syncSettings()
+    }
+
     @objc private func toggleSafariHistory(_ sender: Any?) {
         guard !preview else { return }
         let enable = !safariHistoryEnabled
@@ -3060,6 +3114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                 if wanted != self.pageTextEnabled { self.togglePageText(nil) }
                 self.syncSettings()
             },
+            setChristmas: { [weak self] wanted in self?.setChristmas(wanted) },
             clearHistory: { [weak self] in self?.clearHistory(nil) },
             runSetupStep: { [weak self] step in self?.runSetupStep(step) },
             openSearch: { [weak self] in
@@ -3092,6 +3147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         model.google = googleEnabled
         model.history = safariHistoryEnabled
         model.pageText = pageTextEnabled
+        model.christmas = christmas
         let excluded = Self.excludedProfiles
         model.historySources = historyProfiles.map { profile in
             SettingsModel.HistorySource(id: profile.id, name: profile.name, browser: profile.kind.rawValue,

@@ -32,6 +32,7 @@ final class SettingsModel: ObservableObject {
         var setHistory: (Bool) -> Void = { _ in }
         var setHistorySource: (String, Bool) -> Void = { _, _ in }
         var setPageText: (Bool) -> Void = { _ in }
+        var setChristmas: (Bool) -> Void = { _ in }
         var clearHistory: () -> Void = {}
         var runSetupStep: (SetupStep) -> Void = { _ in }
         var openSearch: () -> Void = {}
@@ -44,6 +45,7 @@ final class SettingsModel: ObservableObject {
     @Published var google = false
     @Published var history = false
     @Published var pageText = false
+    @Published var christmas = false
     @Published var historySources: [HistorySource] = []
     /// Shown instead of the history sources while there are none to list.
     @Published var historyNote: String?
@@ -118,6 +120,9 @@ struct SettingsView: View {
         } detail: {
             ZStack {
                 PlaceGlow(colors: model.places.map { model.placeSettings.styled($0).color })
+                if model.christmas {
+                    Snowfall().ignoresSafeArea().allowsHitTesting(false).transition(.opacity)
+                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         switch model.page ?? .general {
@@ -133,6 +138,7 @@ struct SettingsView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
+            .animation(.easeInOut(duration: 0.6), value: model.christmas)
             .navigationTitle((model.page ?? .general).title)
         }
         .frame(minWidth: 700, minHeight: 520)
@@ -150,6 +156,11 @@ private struct GeneralPage: View {
         }
         GlassSection("Startup") {
             Toggle("Start at Login", isOn: model.request(\.login) { $0.setLogin })
+        }
+        GlassSection("Appearance", footer: "Falling snow, a string of lights and a hat for the magnifier.") {
+            Toggle(isOn: model.request(\.christmas) { $0.setChristmas }) {
+                Label("Christmas Theme", systemImage: "snowflake")
+            }
         }
         GlassSection("About") {
             LabeledRow("Version") { Text(model.version).textSelection(.enabled).foregroundStyle(.secondary) }
