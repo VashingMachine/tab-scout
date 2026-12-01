@@ -11,6 +11,7 @@ struct TabTidyTests {
         removing()
         moving()
         try sightings()
+        spaces()
         print("Passed \(checks) tab tidying checks")
     }
 
@@ -36,10 +37,20 @@ struct TabTidyTests {
         let shown = tab(4, "https://shown.example/")
         let seen: [BrowserTab: Date] = [old: now.addingTimeInterval(-8 * 86_400), fresh: now.addingTimeInterval(-6 * 86_400),
                                         shown: now.addingTimeInterval(-30 * 86_400)]
-        expect(TabTidy.stale(in: [old, fresh, unknown, shown], active: shown, days: 7, now: now) { seen[$0] } == [old],
-               "Only tabs seen longer ago than the days allowed go; the one on screen and those without a record stay")
-        expect(TabTidy.stale(in: [old, fresh], active: nil, days: 5, now: now) { seen[$0] } == [old, fresh]
-               && TabTidy.stale(in: [old, fresh], active: nil, days: 30, now: now) { seen[$0] }.isEmpty, "The days allowed are respected")
+        expect(TabTidy.stale(in: [old, fresh, unknown, shown], active: shown, hours: 7 * 24, now: now) { seen[$0] } == [old],
+               "Only tabs seen longer ago than the time allowed go; the one on screen and those without a record stay")
+        expect(TabTidy.stale(in: [old, fresh], active: nil, hours: 5 * 24, now: now) { seen[$0] } == [old, fresh]
+               && TabTidy.stale(in: [old, fresh], active: nil, hours: 30 * 24, now: now) { seen[$0] }.isEmpty
+               && TabTidy.stale(in: [old, fresh], active: nil, hours: 6 * 24 + 1, now: now) { seen[$0] } == [old],
+               "The time allowed is respected to the hour")
+        expect(TabTidy.stale(in: [old, fresh, unknown, shown], active: shown, hours: 0, now: now) { seen[$0] } == [old, fresh, unknown],
+               "Everything is every tab but the one on screen, with a record or not")
+        var pinned = PinnedTabs()
+        pinned.pin(old.url, inWindow: 1)
+        expect(pinned.contains(old) && !pinned.contains(tab(1, old.url, window: 2)) && !pinned.contains(fresh),
+               "A tab pinned in one window is known by its window and page")
+        pinned.addresses = [fresh.url]
+        expect(pinned.contains(tab(9, fresh.url, window: 7)), "A page known pinned only by its address counts as pinned anywhere, so a doubt keeps it")
     }
 
     static func removing() {
@@ -97,6 +108,47 @@ struct TabTidyTests {
         var full = TabSightings()
         _ = full.note(open: (1...(TabSightings.limit + 20)).map { tab($0, "https://site\($0).example/") }, in: .safari, at: now)
         expect(full.entries.count == TabSightings.limit, "The record is bounded")
+    }
+
+    /// Zen shows its extension only the space in front, so a list leaves out the other spaces' tabs.
+    static func spaces() {
+        let work = tab(1, "https://work.example/", browser: .zen), home = tab(1, "https://home.example/", browser: .zen)
+        let shut = tab(2, "https://shut.example/", browser: .zen), fresh = tab(3, "https://fresh.example/", browser: .zen)
+        let safari = tab(1, "https://work.example/")
+        var sightings = TabSightings()
+        _ = sightings.note(open: [safari], in: .safari, at: now)
+        let saved: Set<String> = [work.url, home.url, shut.url]
+        expect(sightings.note(open: [work, shut], in: .zen, at: now, coverage: .part(saved: saved))
+               && sightings.entry(for: work)?.alreadyOpen == true, "The first Zen tabs listed were open nobody knows since when")
+        let later = now.addingTimeInterval(3_600)
+        expect(sightings.note(open: [home], in: .zen, at: later, coverage: .part(saved: saved))
+               && sightings.entry(for: work)?.firstOpen == now && sightings.entry(for: shut) != nil,
+               "Another space in front does not close the first space's tabs")
+        expect(sightings.entry(for: home) == TabSightings.Entry(firstOpen: later, lastViewed: nil, alreadyOpen: true),
+               "A space visited for the first time had its tabs open already, nobody knows since when")
+        _ = sightings.note(open: [work, fresh], in: .zen, at: later, coverage: .part(saved: [work.url, home.url]))
+        expect(sightings.entry(for: shut) == nil && sightings.entry(for: home) != nil,
+               "A tab is forgotten once Zen's session no longer has it open in any space")
+        expect(sightings.entry(for: fresh) == TabSightings.Entry(firstOpen: later, lastViewed: nil),
+               "A tab Zen's session does not have yet was just opened")
+        _ = sightings.note(open: [work], in: .zen, at: later, coverage: .part(saved: nil))
+        expect(sightings.entry(for: home) != nil && sightings.entry(for: fresh) != nil,
+               "Without Zen's session nothing is taken for closed")
+        expect(sightings.entry(for: safari) != nil, "Other browsers keep their records")
+
+        // Records written before spaces were told apart are dropped once, and the pages listed then count as
+        // already open.
+        var stale = TabSightings()
+        _ = stale.note(open: [work], in: .safari, at: now)
+        let old = try! JSONSerialization.data(withJSONObject: ["entries": ["zen https://work.example/": ["firstOpen": later.timeIntervalSinceReferenceDate, "alreadyOpen": false]],
+                                                               "known": ["zen"]])
+        var loaded = try! JSONDecoder().decode(TabSightings.self, from: old)
+        _ = loaded.note(open: [work], in: .zen, at: later.addingTimeInterval(60), coverage: .part(saved: [work.url]))
+        expect(loaded.entry(for: work) == TabSightings.Entry(firstOpen: later.addingTimeInterval(60), lastViewed: nil, alreadyOpen: true),
+               "Zen's old records are replaced once")
+        _ = loaded.note(open: [work, fresh], in: .zen, at: later.addingTimeInterval(120), coverage: .part(saved: [work.url]))
+        expect(loaded.entry(for: work)?.firstOpen == later.addingTimeInterval(60) && loaded.entry(for: fresh)?.alreadyOpen == false,
+               "and only once")
     }
 
     static func expect(_ condition: @autoclosure () -> Bool, _ message: String) {

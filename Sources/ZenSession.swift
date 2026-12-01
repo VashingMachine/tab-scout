@@ -56,10 +56,13 @@ struct ZenSession: Equatable {
     var spaces: [ZenSpace] = []
     /// The addresses open in each space, by its identifier, without the essentials every space shows.
     var pages: [String: Set<String>] = [:]
+    /// The addresses of pinned tabs, essentials and tabs in folders among them, in any space.
+    var pinned: Set<String> = []
 
-    init(spaces: [ZenSpace] = [], pages: [String: Set<String>] = [:]) {
+    init(spaces: [ZenSpace] = [], pages: [String: Set<String>] = [:], pinned: Set<String> = []) {
         self.spaces = spaces
         self.pages = pages
+        self.pinned = pinned
     }
 
     /// From the session file's contents, once unwrapped; nil when it is not a session.
@@ -80,11 +83,12 @@ struct ZenSession: Equatable {
                                    container: (entry["containerTabId"] as? NSNumber)?.intValue ?? 0))
         }
         for tab in root["tabs"] as? [[String: Any]] ?? [] {
-            guard tab["zenEssential"] as? Bool != true, let space = tab["zenWorkspace"] as? String,
-                  let entries = tab["entries"] as? [[String: Any]], !entries.isEmpty else { continue }
+            guard let entries = tab["entries"] as? [[String: Any]], !entries.isEmpty else { continue }
             // `index` counts the tab's history from one; the entry there is the page on screen.
             let shown = min(max((tab["index"] as? Int ?? entries.count) - 1, 0), entries.count - 1)
             guard let url = entries[shown]["url"] as? String, !BrowserTab.isBlank(url) else { continue }
+            if tab["pinned"] as? Bool == true || tab["zenEssential"] as? Bool == true { pinned.insert(url) }
+            guard tab["zenEssential"] as? Bool != true, let space = tab["zenWorkspace"] as? String else { continue }
             pages[space, default: []].insert(url)
         }
     }

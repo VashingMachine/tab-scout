@@ -43,6 +43,25 @@ final class ZenSpaces {
         }
     }
 
+    /// Every page Zen's saved session has open in any space, so the tabs of spaces not in front, which Zen hides
+    /// from its extension, are not taken for closed. Nil when the session cannot be read.
+    func savedPages(completion: @escaping (Set<String>?) -> Void) {
+        queue.async { [self] in
+            let pages = readSession().map { $0.session.pages.values.reduce(into: Set<String>()) { $0.formUnion($1) } }
+            DispatchQueue.main.async { completion(pages) }
+        }
+    }
+
+    /// The addresses of Zen's pinned tabs, essentials and tabs in folders among them, which `sweep` leaves open. Zen's
+    /// extension is told which tabs are pinned only when Zen lets it make folders, so the session says it instead.
+    /// Nil when the session cannot be read.
+    func pinnedPages(completion: @escaping (Set<String>?) -> Void) {
+        queue.async { [self] in
+            let pages = readSession()?.session.pinned
+            DispatchQueue.main.async { completion(pages) }
+        }
+    }
+
     /// Has Zen go to the space `place` stands for, as choosing it in Zen's Spaces menu does.
     func switchTo(_ place: BrowserProfile, completion: @escaping (Result<Void, Error>) -> Void) {
         queue.async { [self] in

@@ -10,10 +10,22 @@ struct TabSightings: Codable, Equatable {
         var alreadyOpen = false
     }
 
+    /// What one list of a browser's tabs covers.
+    enum Coverage: Equatable {
+        /// Every tab the browser has open.
+        case all
+        /// Only some, as Zen lists only the tabs of the space in front. `saved` holds the pages the browser's own
+        /// session says are open anywhere, when it can be read.
+        case part(saved: Set<String>?)
+    }
+
     static let limit = 2_000
     private(set) var entries: [String: Entry] = [:]
     /// The browsers whose tabs have been noted at least once.
     private(set) var known: Set<String> = []
+    /// Set once Zen's records were dropped: before its spaces were told apart, every return to a space counted
+    /// that space's tabs as just opened.
+    private var zenBySpace: Bool?
 
     /// Web pages only; a browser's own pages are neither tracked nor swept.
     static func key(_ tab: BrowserTab) -> String? {
@@ -21,22 +33,37 @@ struct TabSightings: Codable, Equatable {
     }
 
     /// Notes the pages `browser` has open: one seen for the first time starts its clock, and one no longer open is
-    /// forgotten. Returns whether anything changed.
-    mutating func note(open tabs: [BrowserTab], in browser: Browser, at date: Date) -> Bool {
+    /// forgotten. A list that covers only some tabs forgets only pages the browser's session no longer has open,
+    /// and without its session nothing until the record is full. Returns whether anything changed.
+    mutating func note(open tabs: [BrowserTab], in browser: Browser, at date: Date, coverage: Coverage = .all) -> Bool {
         let open = Set(tabs.compactMap(Self.key))
         let own = browser.rawValue + " "
         var changed = false
+        if browser == .zen && zenBySpace != true {
+            for key in Array(entries.keys) where key.hasPrefix(own) { entries[key] = nil }
+            known.remove(browser.rawValue)
+            zenBySpace = true
+            changed = true
+        }
+        var saved: Set<String>?
+        if case .part(let pages?) = coverage { saved = Set(pages.compactMap { HistoryIdentity.url($0).map { own + $0 } }) }
         for key in Array(entries.keys) where key.hasPrefix(own) && !open.contains(key) {
+            switch coverage {
+            case .all: break
+            case .part(saved: nil): if entries.count < Self.limit { continue }
+            case .part: if saved?.contains(key) == true { continue }
+            }
             entries[key] = nil
             changed = true
         }
-        // The pages found open the first time were opened nobody knows when.
-        let alreadyOpen = known.insert(browser.rawValue).inserted
+        // The pages found open the first time were opened nobody knows when, and so were pages the browser's
+        // session already had open when they were first listed, as in a Zen space not visited since.
+        let first = known.insert(browser.rawValue).inserted
         for key in open where entries[key] == nil && entries.count < Self.limit {
-            entries[key] = Entry(firstOpen: date, lastViewed: nil, alreadyOpen: alreadyOpen)
+            entries[key] = Entry(firstOpen: date, lastViewed: nil, alreadyOpen: first || saved?.contains(key) == true)
             changed = true
         }
-        return changed || alreadyOpen
+        return changed || first
     }
 
     mutating func view(_ tab: BrowserTab, at date: Date) {
@@ -63,6 +90,23 @@ struct TabSightings: Codable, Equatable {
     }
 }
 
+/// A browser's pinned tabs, as far as it says: by window and address where its extension lists them, or by
+/// address alone where only Zen's session tells. A page open pinned and loose at once counts as pinned both times,
+/// so a doubt keeps a tab open.
+struct PinnedTabs: Equatable {
+    var windows: Set<String> = []
+    var addresses: Set<String> = []
+    var read = Date.distantPast
+
+    mutating func pin(_ url: String, inWindow windowID: Int) { windows.insert(Self.key(url, windowID)) }
+
+    func contains(_ tab: BrowserTab) -> Bool {
+        addresses.contains(tab.url) || windows.contains(Self.key(tab.url, tab.windowID))
+    }
+
+    private static func key(_ url: String, _ windowID: Int) -> String { "\(windowID) \(url)" }
+}
+
 /// Which tabs the tidying commands close, and what the list looks like once they are gone.
 enum TabTidy {
     /// The most tabs one command closes, so its request to the browser stays small.
@@ -87,12 +131,14 @@ enum TabTidy {
         return Array(extra.prefix(limit))
     }
 
-    /// The tabs last seen more than `days` ago, never the one on screen. A tab with no record stays: it may have
-    /// been opened a moment ago.
-    static func stale(in tabs: [BrowserTab], active: BrowserTab?, days: Int, now: Date,
+    /// The tabs last seen more than `hours` ago, never the one on screen. A tab with no record stays: it may have
+    /// been opened a moment ago. No hours at all means every tab but the one on screen.
+    static func stale(in tabs: [BrowserTab], active: BrowserTab?, hours: Int, now: Date,
                       lastSeen: (BrowserTab) -> Date?) -> [BrowserTab] {
-        let cutoff = now.addingTimeInterval(-Double(days) * 86_400)
-        return Array(tabs.filter { tab in tab != active && (lastSeen(tab).map { $0 < cutoff } ?? false) }.prefix(limit))
+        let cutoff = now.addingTimeInterval(-Double(hours) * 3600)
+        return Array(tabs.filter { tab in
+            tab != active && (hours <= 0 || (lastSeen(tab).map { $0 < cutoff } ?? false))
+        }.prefix(limit))
     }
 
     /// `tabs` as the browser lists them once `closed` are gone: the tabs after a closed one move up in their window.

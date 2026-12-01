@@ -160,6 +160,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     private var searchField: NSTextField!
     private var table: NSTableView!
     private var results: NSScrollView!
+    /// What `sweep` opens in place of the results: a dial for how long a tab may go unseen, and the tabs that go.
+    private var sweepPanel: SweepPanelView!
+    private var sweeping: Bool { sweepPanel?.isHidden == false }
+    /// The time `sweep` last closed tabs after, which Enter, Enter sweeps with again.
+    private var sweepHours: Int {
+        get { (UserDefaults.standard.object(forKey: "SweepHours") as? Int).map { min(max($0, SweepAge.range.lowerBound), SweepAge.range.upperBound) } ?? SweepAge.standard }
+        set { if !preview { UserDefaults.standard.set(newValue, forKey: "SweepHours") } }
+    }
+    /// When each preview tab was last seen, so a preview can show the sweep panel.
+    private var previewSeen: [BrowserTab: Date] = [:]
+    /// Each browser's pinned tabs as last read, which `sweep` leaves open.
+    private var pinnedTabs: [Browser: PinnedTabs] = [:]
+    private var readingPinned: Set<Browser> = []
     private var profileAura: ProfileAuraView!
     private var profilePill: ProfilePillView!
     private var profileDots: ProfileDotsView!
@@ -641,16 +654,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     /// Starts the clock of pages seen open for the first time and forgets closed ones, for `sweep`. An empty list
-    /// may only mean the browser is closed, so it forgets nothing.
+    /// may only mean the browser is closed, so it forgets nothing. Zen lists only the space in front; its saved
+    /// session says which pages the other spaces still have open.
     private func noteOpen(_ tabs: [BrowserTab], in browser: Browser) {
         guard !preview, !tabs.isEmpty else { return }
+        guard browser == .zen else { return note(tabs, in: browser, coverage: .all) }
+        zenSpaces.savedPages { [weak self] saved in self?.note(tabs, in: .zen, coverage: .part(saved: saved)) }
+    }
+
+    private func note(_ tabs: [BrowserTab], in browser: Browser, coverage: TabSightings.Coverage) {
         var sightings = learning.state.sightings
-        if sightings.note(open: tabs, in: browser, at: Date()) { learning.update { $0.sightings = sightings } }
+        guard sightings.note(open: tabs, in: browser, at: Date(), coverage: coverage) else { return }
+        learning.update { $0.sightings = sightings }
+        // An open sweep panel may have been waiting for these records.
+        if sweeping {
+            sweepPanel.update(candidates: sweepCandidates(), now: Date())
+            describeSweep()
+        }
     }
 
     /// When a tab was last seen, for `sweep`; nil without any record of it. Reading time remembers pages from
     /// before tabs were noted.
     private func lastViewed(_ tab: BrowserTab) -> Date? {
+        if preview { return previewSeen[tab] }
         let state = learning.state
         let read = HistoryIdentity.url(tab.url).flatMap { state.engagement.lastSeen(url: $0) }
         return state.sightings.lastSeen(tab, read: [read, lastSeen[PageTextIndex.Key(tab)]].compactMap { $0 }.max())
@@ -781,6 +807,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         scroll.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(scroll)
         results = scroll
+        sweepPanel = SweepPanelView()
+        sweepPanel.isHidden = true
+        sweepPanel.translatesAutoresizingMaskIntoConstraints = false
+        sweepPanel.onChange = { [weak self] in self?.describeSweep() }
+        sweepPanel.sideways = { [weak self] event in self?.handleScroll(event) == nil }
+        sweepPanel.favicon = { [weak self] url in self?.preview == false ? self?.favicons.imageFor(url: url) : nil }
+        sweepPanel.requestFavicon = { [weak self] url, done in
+            guard let self, !self.preview else { return }
+            self.favicons.request(url: url, completion: done)
+        }
+        background.addSubview(sweepPanel)
 
         emptyLabel = NSTextField(wrappingLabelWithString: "")
         emptyLabel.font = .systemFont(ofSize: 13)
@@ -826,6 +863,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             scroll.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 2),
             scroll.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -2),
             scroll.bottomAnchor.constraint(equalTo: background.bottomAnchor, constant: -32),
+            sweepPanel.topAnchor.constraint(equalTo: scroll.topAnchor),
+            sweepPanel.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            sweepPanel.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            sweepPanel.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -60),
@@ -915,6 +956,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             searchField.stringValue = CommandLine.arguments[index + 1]
             controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
             RunLoop.main.run(until: Date().addingTimeInterval(1))
+        }
+        // --open presses Enter on the command typed, and --keys "left,left,down,space" then uses the sweep panel.
+        if CommandLine.arguments.contains("--open") {
+            activate(forceNew: false)
+            let codes: [String: UInt16] = ["left": 123, "right": 124, "down": 125, "up": 126, "space": 49, "return": 36, "escape": 53]
+            if let index = CommandLine.arguments.firstIndex(of: "--keys"), index + 1 < CommandLine.arguments.count {
+                for key in CommandLine.arguments[index + 1].split(separator: ",") {
+                    if let code = codes[String(key)] { _ = handleSweepKey(code, flags: []) }
+                }
+            }
+            performPreviewDrags(in: panel)
+            sweepPanel.settle()
         }
         guard let view = panel.contentView else { return NSApp.terminate(nil) }
         view.layoutSubtreeIfNeeded()
@@ -1023,6 +1076,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                 BrowserTab(windowID: 2, index: 1, title: "Wikipedia", url: "https://en.wikipedia.org/")
             ]
             let chrome = [BrowserTab(browser: .chrome, windowID: 5, index: 1, title: "Swift Forums", url: "https://forums.swift.org/")]
+            // --sweep fills the preview with tabs last seen from minutes to months ago, for the sweep panel.
+            if CommandLine.arguments.contains("--sweep") {
+                let aged: [(String, String, Double)] = [
+                    ("GitHub - Projects", "https://github.com/", 0), ("Inbox (3) - Gmail", "https://mail.google.com/mail/u/0/", 0.3),
+                    ("Linear - Sprint 42", "https://linear.app/team/cycle/42", 5), ("Apple Developer Documentation", "https://developer.apple.com/documentation/", 20),
+                    ("r/MacOS", "https://www.reddit.com/r/MacOS/", 30), ("ACT-142 Checkout flow - Jira", "https://acme.atlassian.net/browse/ACT-142", 70),
+                    ("Hacker News", "https://news.ycombinator.com/", 110), ("Onboarding v3 - Figma", "https://www.figma.com/file/onboarding", 200),
+                    ("Q3 planning - Notion", "https://www.notion.so/q3-planning", 290), ("NSTableView row height - Stack Overflow", "https://stackoverflow.com/questions/1", 390),
+                    ("Typed throws - Swift Forums", "https://forums.swift.org/t/typed-throws", 410), ("WWDC Session 10087 - YouTube", "https://www.youtube.com/watch?v=10087", 560),
+                    ("Offsite agenda - Google Docs", "https://docs.google.com/document/d/offsite", 820), ("Wikipedia", "https://en.wikipedia.org/", 830),
+                    ("USB-C hub - Amazon.com", "https://www.amazon.com/dp/hub", 1700), ("Lisbon apartments - Booking.com", "https://www.booking.com/lisbon", 2900),
+                    ("On writing well - Medium", "https://medium.com/on-writing-well", 4800)
+                ]
+                let tabs = aged.enumerated().map { BrowserTab(windowID: $0.offset < 12 ? 1 : 2, index: $0.offset < 12 ? $0.offset + 1 : $0.offset - 11,
+                                                              title: $0.element.0, url: $0.element.1) }
+                previewSeen = Dictionary(uniqueKeysWithValues: zip(tabs, aged.map { Date().addingTimeInterval(-$0.2 * 3600) }))
+                focusHistory.focus(tabs[1])
+                focusHistory.focus(tabs[0])
+                waiting = [.safari]
+                loading = true
+                didLoad(.safari, .success(TabSnapshot(tabs: tabs, active: tabs[0], index: TabSearchIndex(tabs), fetchedAt: Date(), revision: 0)), token: token)
+                return
+            }
             // --browser firefox or zen shows the palette over that browser, with tabs of its own.
             let other = lastBrowser.usesExtension ? [
                 BrowserTab(browser: lastBrowser, windowID: 3, index: 1, title: "MDN Web Docs", url: "https://developer.mozilla.org/"),
@@ -1143,6 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        if sweeping { closeSweep() }
         pendingActivation = nil
         notice = nil
         remoteSuggestions = []
@@ -1315,7 +1392,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
 
     /// Lists the commands of the browser the palette opened over instead of tabs and pages.
     private func showCommands(matching text: String, keeping selected: SearchRow?) {
+        // The sweep panel follows the tabs, as after a switch to another place or a tab closed in the browser.
+        if sweeping {
+            sweepPanel.place = placeName
+            sweepPanel.update(candidates: sweepCandidates(), now: Date())
+            describeSweep()
+            return
+        }
         rows = PaletteCommand.choices(text, context: commandContext()).map(SearchRow.command)
+        // The sweep row counts tabs that are not pinned; which those are is read once the row shows.
+        let browser = lastBrowser
+        if rows.contains(where: { if case .command(let choice) = $0 { return choice.command == .sweep }; return false }),
+           !readingPinned.contains(browser), Date().timeIntervalSince(pinnedTabs[browser]?.read ?? .distantPast) > 20 {
+            readPinned { [weak self] in
+                guard let self, self.lastBrowser == browser, !self.sweeping, self.ready,
+                      PaletteCommand.query(in: self.searchField.stringValue) != nil else { return }
+                self.updateRows(preserveSelection: true)
+            }
+        }
         shownFeatures = [:]
         table.reloadData()
         // A row keeps the selection while its count changes, as after tabs were closed.
@@ -1341,8 +1435,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         context.places = otherPlaces.map { CommandPlace(id: $0.profile.id, name: $0.profile.name) }
         context.duplicates = TabTidy.duplicates(in: tabs, active: activeTab, recent: focusOrder).count
         let now = Date()
-        context.stale = { [tabs, activeTab] days in
-            TabTidy.stale(in: tabs, active: activeTab, days: days, now: now, lastSeen: { self.lastViewed($0) }).count
+        context.sweepHours = sweepHours
+        let sweepable = sweepableTabs
+        context.stale = { [activeTab] hours in
+            TabTidy.stale(in: sweepable, active: activeTab, hours: hours, now: now, lastSeen: { self.lastViewed($0) }).count
         }
         context.undoable = closedBatches.last?.count ?? 0
         return context
@@ -1446,6 +1542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         guard panel?.isKeyWindow == true else { return event }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.type == .flagsChanged { holdShift(ResultKeyboard.holdsShiftAlone(flags)); return event }
+        if sweeping, handleSweepKey(event.keyCode, flags: flags) { return nil }
         if event.keyCode == 53 { if !acting { dismiss(restoreFocus: true) }; return nil }
         if event.keyCode == 17 && flags == .command { if !acting { dismiss(restoreFocus: true) }; return nil }
         if ResultKeyboard.closesTab(keyCode: event.keyCode, flags: flags, typed: !searchField.stringValue.isEmpty) {
@@ -1944,9 +2041,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         // switched-to profile's tabs are listed.
         guard ready, !awaitingTabs, !awaitingProfileTabs else { if loading || awaitingProfileTabs { pendingActivation = forceNew }; return }
         let typed = searchField.stringValue
-        // Enter and Cmd+Enter both run the selected command; the "`" text never opens as a page.
+        // Enter and Cmd+Enter both run the selected command; the "`" text never opens as a page. `sweep opens its
+        // panel on Enter and sweeps at once on Cmd+Enter.
         if PaletteCommand.query(in: typed) != nil {
-            if rows.indices.contains(table.selectedRow), case .command(let choice) = rows[table.selectedRow] { run(choice) }
+            if rows.indices.contains(table.selectedRow), case .command(let choice) = rows[table.selectedRow] {
+                run(choice, atOnce: forceNew && NSEvent.modifierFlags.contains(.command))
+            }
             return
         }
         let offeredTabs = rows.contains { if case .tab = $0 { return true }; return false }
@@ -2041,7 +2141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         }
     }
 
-    private func run(_ choice: CommandChoice) {
+    private func run(_ choice: CommandChoice, atOnce: Bool = false) {
+        // The sweep panel only shows what would go, so a preview opens it too.
+        if choice.command == .sweep, !atOnce { return openSweep(hours: choice.option.flatMap(Int.init) ?? sweepHours) }
         if preview { footer.stringValue = "Preview only"; return }
         PaletteLog.note("command \(choice.command.name) over \(lastBrowser.rawValue)")
         switch choice.command {
@@ -2077,13 +2179,179 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                 "Closed \(PaletteCommand.counted(count, "duplicate tab")); `undo reopens \(count == 1 ? "it" : "them")"
             }
         case .sweep:
-            let days = choice.option.flatMap(Int.init) ?? PaletteCommand.sweepDays
-            let stale = TabTidy.stale(in: tabs, active: activeTab, days: days, now: Date(), lastSeen: { self.lastViewed($0) })
-            closeTabs(stale, nothing: choice.detail) { count in
-                "Closed \(PaletteCommand.counted(count, "tab")) not viewed for \(PaletteCommand.counted(days, "day")); "
-                    + "`undo reopens \(count == 1 ? "it" : "them")"
+            // Command+Enter sweeps at once, past the panel.
+            let hours = choice.option.flatMap(Int.init) ?? sweepHours
+            footer.stringValue = "Looking for pinned tabs..."
+            readPinned { [weak self] in
+                guard let self, self.panel.isVisible else { return }
+                self.sweep(TabTidy.stale(in: self.sweepableTabs, active: self.activeTab, hours: hours, now: Date(),
+                                         lastSeen: { self.lastViewed($0) }), hours: hours, nothing: choice.detail)
             }
         case .undo: reopenClosed()
+        }
+    }
+
+    // MARK: - Sweep
+
+    /// The tabs `sweep` works on: those of the place the palette is in, Zen's space in front or the Chrome profile in
+    /// front, and never a pinned one. Without Tab Scout's extension in each Chrome profile, which tells their windows
+    /// apart, only the front window's tabs are sure to be the profile's own.
+    private var sweepableTabs: [BrowserTab] {
+        let pinned = pinnedTabs[lastBrowser]
+        var listed = tabs.filter { $0.browser == lastBrowser && !(pinned?.contains($0) ?? false) }
+        if profilesUnseparated, let front = frontWindow(of: lastBrowser) { listed = listed.filter { $0.windowID == front } }
+        return listed
+    }
+
+    /// How many of the place's tabs `sweep` leaves alone for being pinned.
+    private var pinnedCount: Int {
+        guard let pinned = pinnedTabs[lastBrowser] else { return 0 }
+        return tabs.filter { $0.browser == lastBrowser && $0 != activeTab && pinned.contains($0) }.count
+    }
+
+    /// The name of the place the palette is in: a Zen space, a Chrome profile or the browser.
+    private var placeName: String {
+        guard let state = profileState, state.profiles.indices.contains(spaceIndex) else { return lastBrowser.name }
+        return state.profiles[spaceIndex].name
+    }
+
+    /// Reads which of the place's tabs are pinned: Zen's session says so for every space, and Tab Scout's extension
+    /// for each window in Chrome and Firefox. Safari tells no other app, and without the extension Chrome does not
+    /// either, so their tabs count as loose. Waits a second and a half at most.
+    private func readPinned(completion: @escaping () -> Void) {
+        let browser = lastBrowser
+        guard !preview, browser != .safari else {
+            pinnedTabs[browser] = PinnedTabs(read: Date())
+            return completion()
+        }
+        readingPinned.insert(browser)
+        var found = PinnedTabs(read: Date())
+        let finish = { [weak self] in
+            guard let self else { return }
+            self.readingPinned.remove(browser)
+            self.pinnedTabs[browser] = found
+            completion()
+        }
+        if browser == .zen {
+            zenSpaces.pinnedPages { pages in
+                found.addresses = pages ?? []
+                finish()
+            }
+            return
+        }
+        let windows = Array(Set(tabs.filter { $0.browser == browser }.map(\.windowID)))
+        guard !windows.isEmpty else { return finish() }
+        var remaining = windows.count
+        for window in windows {
+            let answered = { (listed: [GroupableTab]) in
+                for tab in listed where tab.pinned { found.pin(tab.url, inWindow: window) }
+                remaining -= 1
+                if remaining == 0 { finish() }
+            }
+            if browser == .chrome {
+                chromeLink.tabs(inWindow: window, timeout: 1.5) { answered((try? $0.get().tabs) ?? []) }
+            } else {
+                firefoxLink.perform("tabs", ["windowId": window], in: browser, timeout: 1.5) { result in
+                    answered(((try? result.get())?["tabs"] as? [[String: Any]] ?? []).compactMap(GroupableTab.init(json:)))
+                }
+            }
+        }
+    }
+
+    /// The tabs `sweep` could close, with when each was last seen. The tab on screen never goes. A tab with no record,
+    /// which may have opened a moment ago, goes only with everything.
+    private func sweepCandidates() -> [SweepCandidate] {
+        sweepableTabs.compactMap { tab in
+            guard tab != activeTab else { return nil }
+            return SweepCandidate(tab: tab, lastSeen: lastViewed(tab), detail: (tab.url.isEmpty ? "Start Page" : tab.host) + " | " + windowLabel(tab))
+        }
+    }
+
+    /// Shows the sweep panel over the results, its dial on `hours`, once the pinned tabs it leaves alone are known.
+    private func openSweep(hours: Int) {
+        guard ready else { return }
+        notice = nil
+        footer.stringValue = "Looking for pinned tabs..."
+        let browser = lastBrowser
+        readPinned { [weak self] in
+            guard let self, self.ready, self.lastBrowser == browser, self.panel.isVisible || self.preview,
+                  PaletteCommand.query(in: self.searchField.stringValue) != nil else { return }
+            self.showSweep(hours: hours)
+        }
+    }
+
+    private func showSweep(hours: Int) {
+        sweepPanel.place = placeName
+        sweepPanel.show(hours: hours, candidates: sweepCandidates(), now: Date())
+        results.isHidden = true
+        emptyLabel.isHidden = true
+        sweepPanel.alphaValue = preview ? 1 : 0
+        sweepPanel.isHidden = false
+        if !preview {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                sweepPanel.animator().alphaValue = 1
+            }
+        }
+        describeSweep()
+        PaletteLog.note("sweep panel over \(lastBrowser.rawValue) at \(hours)h")
+    }
+
+    /// Goes back from the sweep panel to the commands.
+    private func closeSweep() {
+        guard sweeping else { return }
+        sweepPanel.isHidden = true
+        results.isHidden = false
+        emptyLabel.isHidden = false
+        if ready, panel.isVisible { updateRows(preserveSelection: true) }
+    }
+
+    private func describeSweep() {
+        guard sweeping, !acting else { return }
+        let going = sweepPanel.doomed.count
+        let pinned = pinnedCount
+        footer.stringValue = notice ?? (going == 0 ? (pinned > 0 ? "Nothing to sweep; pinned tabs stay" : "Nothing that old here")
+            : "Enter closes \(PaletteCommand.counted(going, "tab"))" + (pinned > 0 ? "; \(pinned) pinned stay" : "; `undo reopens them"))
+        footer.toolTip = nil
+    }
+
+    /// The keys of the sweep panel, true for one it used. The arrows turn the dial and walk the list, Space keeps a
+    /// tab, Enter sweeps and Escape goes back to the commands. Tab still goes to another place, whose tabs the panel
+    /// then lists, and shortcuts work as ever; typing edits the command again.
+    private func handleSweepKey(_ keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        guard !acting else { return true }
+        let plain = flags.subtracting([.numericPad, .function]).isEmpty
+        switch keyCode {
+        case 53: closeSweep()
+        case 36, 76: performSweep()
+        case 123 where plain: sweepPanel.turn(by: -1)
+        case 124 where plain: sweepPanel.turn(by: 1)
+        case 125 where plain: sweepPanel.moveSelection(by: 1)
+        case 126 where plain: sweepPanel.moveSelection(by: -1)
+        case 49 where plain: sweepPanel.toggleSelected()
+        case 48: return false
+        default:
+            if !flags.contains(.command) { closeSweep() }
+            return false
+        }
+        return true
+    }
+
+    /// Closes what the panel shows and remembers its time for the next sweep.
+    private func performSweep() {
+        let hours = sweepPanel.hours
+        let doomed = sweepPanel.doomed
+        sweepHours = hours
+        PaletteLog.note("sweep \(doomed.count) tabs at \(hours)h")
+        if preview { footer.stringValue = "Preview only"; return }
+        closeSweep()
+        sweep(doomed, hours: hours, nothing: "Nothing to sweep; the dial stays on \(SweepAge.describe(hours)) for next time")
+    }
+
+    private func sweep(_ doomed: [BrowserTab], hours: Int, nothing: String) {
+        closeTabs(doomed, nothing: nothing) { count in
+            "Closed \(PaletteCommand.counted(count, "tab"))\(SweepAge.reason(hours)); "
+                + "`undo reopens \(count == 1 ? "it" : "them")"
         }
     }
 
@@ -2549,6 +2817,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         notice = nil
         carrying = false
         carryHint = false
+        closeSweep()
         results.alphaValue = 1
         showProfiles(nil)
         if !preview { googleSuggestions.cancel() }

@@ -61,7 +61,7 @@ struct ZenSessionTests {
       {"zenWorkspace": "{home}", "index": 2, "entries": [{"url": "https://old.example/"}, {"url": "https://news.example/", "title": "News"}]},
       {"zenWorkspace": "{home}", "entries": [{"url": "https://mail.example/"}]},
       {"zenWorkspace": "{work}", "index": 1, "entries": [{"url": "https://jira.example/T-1"}, {"url": "https://later.example/"}]},
-      {"zenWorkspace": "{work}", "index": 9, "entries": [{"url": "https://docs.example/plan"}]},
+      {"zenWorkspace": "{work}", "index": 9, "pinned": true, "entries": [{"url": "https://docs.example/plan"}]},
       {"zenWorkspace": "{work}", "zenEssential": true, "entries": [{"url": "https://chat.example/"}]},
       {"zenWorkspace": "{side}", "entries": [{"url": "about:newtab"}]},
       {"zenWorkspace": "{side}", "entries": []},
@@ -84,6 +84,8 @@ struct ZenSessionTests {
         expect(session.pages == ["{home}": ["https://news.example/", "https://mail.example/"],
                                  "{work}": ["https://jira.example/T-1", "https://docs.example/plan"]],
                "Each space holds the page each of its tabs shows now; essentials, empty tabs and tabs of no space are left out")
+        expect(session.pinned == ["https://docs.example/plan", "https://chat.example/"],
+               "Pinned tabs and essentials are known by their pages, in any space")
         expect(ZenSession(json: Data("[]".utf8)) == nil && ZenSession(json: Data("{\"tabs\": []}".utf8)) == nil && ZenSession(json: Data("zen".utf8)) == nil,
                "Anything that is not a session with spaces is none")
         expect(ZenSpace(id: "{x}", name: "Trips", emblem: "✈️").menuTitle == "✈️  Trips" && ZenSpace(id: "{y}", name: "Plain").menuTitle == "Plain",

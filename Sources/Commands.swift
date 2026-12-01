@@ -6,8 +6,6 @@ enum PaletteCommand: String, CaseIterable {
     case move, copy, dupes, sweep, undo, group, ungroup, mute
 
     static let prefix = "`"
-    /// How many days a tab goes unviewed before `sweep` closes it, unless a number is typed after it.
-    static let sweepDays = 7
 
     var name: String { rawValue }
 
@@ -77,7 +75,7 @@ enum PaletteCommand: String, CaseIterable {
     }
 
     /// The rows listed for the typed text. Words after a command's name pick among its rows: a place for `move`,
-    /// a form for `copy`, a number of days for `sweep`.
+    /// a form for `copy`, a time for `sweep`.
     static func choices(_ query: String, context: CommandContext) -> [CommandChoice] {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         let argument = words.dropFirst().joined(separator: " ")
@@ -111,12 +109,15 @@ enum PaletteCommand: String, CaseIterable {
             return [CommandChoice(command: self, title: name, detail: context.duplicates == 0 ? "No page is open twice here"
                                   : "Close \(Self.counted(context.duplicates, "duplicate tab")) and keep one of each page")]
         case .sweep:
-            let days = min(max(Int(argument) ?? Self.sweepDays, 1), 365)
-            let found = context.stale(days)
-            let span = Self.counted(days, "day")
-            return [CommandChoice(command: self, option: String(days), title: days == Self.sweepDays ? name : "\(name) \(days)",
-                                  detail: found == 0 ? "No tab here went unviewed for \(span)"
-                                  : "Close \(Self.counted(found, "tab")) not viewed for \(span)")]
+            // Enter opens the sweep panel on this time, the one last swept with unless another is typed.
+            let typed = SweepAge.parse(argument)
+            let hours = typed ?? context.sweepHours
+            let found = context.stale(hours)
+            let span = SweepAge.describe(hours)
+            let none = hours == SweepAge.everything ? "No other tab here" : "No tab here went unviewed for \(span)"
+            return [CommandChoice(command: self, option: String(hours), title: typed == nil ? name : "\(name) \(argument)",
+                                  detail: found == 0 ? none + "; Enter picks another time"
+                                  : "Close \(Self.counted(found, "tab"))\(SweepAge.reason(hours)); Enter shows them first")]
         case .undo:
             return [CommandChoice(command: self, title: name, detail: context.undoable == 0 ? "Nothing to reopen"
                                   : "Reopen \(Self.counted(context.undoable, "tab")) Tab Scout closed")]
@@ -152,7 +153,9 @@ struct CommandContext {
     var places: [CommandPlace] = []
     /// How many tabs `dupes` would close.
     var duplicates = 0
-    /// How many tabs went unviewed for this many days.
+    /// The time `sweep` last closed tabs after, in hours.
+    var sweepHours = SweepAge.standard
+    /// How many tabs went unviewed for this many hours.
     var stale: (Int) -> Int = { _ in 0 }
     /// How many tabs `undo` would reopen.
     var undoable = 0
@@ -161,7 +164,7 @@ struct CommandContext {
 /// One row of command mode: a command and, where it takes one, what it goes to or how it works.
 struct CommandChoice: Equatable {
     let command: PaletteCommand
-    /// The place a tab moves to, the form an address is copied in, or the days `sweep` allows.
+    /// The place a tab moves to, the form an address is copied in, or the hours `sweep` allows.
     var option: String?
     let title: String
     let detail: String

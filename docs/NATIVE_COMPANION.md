@@ -243,7 +243,7 @@ Preview takes keyboard focus. To check the layout without that, render the previ
 "$PWD/.build/native-output/Tab Scout.app/Contents/MacOS/TabScout" --preview --snapshot /tmp/tab-scout.png
 ```
 
-Add `--query` with text to type, and `--browser chrome` or `--browser safari` to open the palette over that browser, for example `--browser chrome --query '`'` for Chrome's commands.
+Add `--query` with text to type, and `--browser chrome` or `--browser safari` to open the palette over that browser, for example `--browser chrome --query '`'` for Chrome's commands. `--sweep` lists tabs last seen from minutes to months ago, and `--open` presses Enter on the row, so `--sweep --query '`sweep' --open` shows the sweep dial; `--keys left,down,space` then presses those keys in it, and `--drag` drags on the palette as it does on Settings.
 
 `--preview --settings` opens Settings instead, on Setup with `--setup`, and `--edit 1` opens the second place's look. With `--snapshot` it saves a picture of that window, which is on screen for a moment, and quits. `--drag "480,683>400,640;347,748"` first presses at each point, counted from the window's top left, and drags to the second where there is one, so the picture shows the page after it was used. A place's look can be given for the run alone, as in `-PlaceColors '{safari = "#14B8A6,#6E63FF";}'`.
 

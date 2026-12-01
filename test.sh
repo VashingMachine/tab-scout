@@ -5,7 +5,7 @@ WORK_DIR="${TAB_SCOUT_WORK_DIR:-$SOURCE_DIR/.build}/tests"
 mkdir -p "$WORK_DIR"
 # Everything that decides which results appear and in what order.
 RANKING=("$SOURCE_DIR/Sources/Core.swift" "$SOURCE_DIR/Sources/History.swift" "$SOURCE_DIR/Sources/SearchResults.swift"
-    "$SOURCE_DIR/Sources/Commands.swift"
+    "$SOURCE_DIR/Sources/Commands.swift" "$SOURCE_DIR/Sources/SweepAge.swift"
     "$SOURCE_DIR/Sources/HistoryRanking.swift" "$SOURCE_DIR/Sources/TabRanking.swift"
     "$SOURCE_DIR/Sources/QueryAffinity.swift" "$SOURCE_DIR/Sources/FocusTracking.swift"
     "$SOURCE_DIR/Sources/RelatedTabs.swift" "$SOURCE_DIR/Sources/Habits.swift" "$SOURCE_DIR/Sources/SemanticSearch.swift"
@@ -19,10 +19,10 @@ for SUITE in Cache Performance; do
     "$WORK_DIR/${SUITE}Tests"
 done
 /usr/bin/xcrun swiftc -swift-version 5 "$SOURCE_DIR/Sources/Core.swift" \
-    "$SOURCE_DIR/Sources/History.swift" "$SOURCE_DIR/Sources/SearchResults.swift" "$SOURCE_DIR/Sources/Commands.swift" \
+    "$SOURCE_DIR/Sources/History.swift" "$SOURCE_DIR/Sources/SearchResults.swift" "$SOURCE_DIR/Sources/Commands.swift" "$SOURCE_DIR/Sources/SweepAge.swift" \
     "$SOURCE_DIR/Tests/SearchResultsTests.swift" -lsqlite3 -o "$WORK_DIR/SearchResultsTests"
 "$WORK_DIR/SearchResultsTests"
-/usr/bin/xcrun swiftc -swift-version 5 "$SOURCE_DIR/Sources/Core.swift" "$SOURCE_DIR/Sources/Commands.swift" \
+/usr/bin/xcrun swiftc -swift-version 5 "$SOURCE_DIR/Sources/Core.swift" "$SOURCE_DIR/Sources/Commands.swift" "$SOURCE_DIR/Sources/SweepAge.swift" \
     "$SOURCE_DIR/Tests/CommandTests.swift" -o "$WORK_DIR/CommandTests"
 "$WORK_DIR/CommandTests"
 /usr/bin/xcrun swiftc -swift-version 5 "$SOURCE_DIR/Sources/Core.swift" "$SOURCE_DIR/Sources/History.swift" \
