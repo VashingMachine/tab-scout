@@ -751,11 +751,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         }
     }
 
+    /// The palette's size, whatever it shows.
+    private static let paletteSize = NSSize(width: 640, height: 420)
+
     private func buildPanel() {
         // A non-activating panel takes keyboard focus while Safari stays the active app. macOS refuses
         // activation requests from a menu-bar app launched in the background until the user has clicked it,
         // which left Cmd+T doing nothing after every launch.
-        panel = SearchPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 420),
+        panel = SearchPanel(contentRect: NSRect(origin: .zero, size: Self.paletteSize),
                             styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Tab Scout"
         panel.titleVisibility = .hidden
@@ -773,6 +776,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         background.blendingMode = .behindWindow
         background.state = .active
         panel.contentView = background
+        // The palette never changes size. A label holds on to the width of its text more strongly than a window
+        // holds on to its own size, so without this a text too long for its place, such as a footer naming a
+        // long profile, made the window wider instead of being cut short, and the window then stayed that way.
+        NSLayoutConstraint.activate([background.widthAnchor.constraint(equalToConstant: Self.paletteSize.width),
+                                     background.heightAnchor.constraint(equalToConstant: Self.paletteSize.height)])
         profileAura = ProfileAuraView()
         profileAura.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(profileAura)
@@ -878,6 +886,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         footer.font = .systemFont(ofSize: 11)
         footer.textColor = .secondaryLabelColor
         footer.lineBreakMode = .byTruncatingTail
+        // Cut short where it does not fit, beside the dots of the places or the buttons.
+        footer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         footer.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(footer)
         retryButton = iconButton("arrow.clockwise", tip: "Refresh tabs", action: #selector(refresh(_:)))
