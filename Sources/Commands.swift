@@ -3,7 +3,7 @@ import Foundation
 /// Actions typed after "`" in place of a search, such as "`move" or "`group". Each names the browsers it works in,
 /// and the palette lists only those of the browser it opened over.
 enum PaletteCommand: String, CaseIterable {
-    case move, copy, dupes, sweep, undo, group, ungroup, mute
+    case move, copy, dupes, sweep, undo, history, group, ungroup, mute
 
     static let prefix = "`"
 
@@ -16,6 +16,7 @@ enum PaletteCommand: String, CaseIterable {
         case .dupes: return "Close duplicate tabs"
         case .sweep: return "Close tabs not viewed for a while"
         case .undo: return "Reopen tabs Tab Scout closed"
+        case .history: return "Search every browser's history, day by day"
         case .group: return "Group this window's tabs by topic"
         case .ungroup: return "Take this window's tabs out of their groups"
         case .mute: return "Mute tabs playing sound, or unmute them"
@@ -39,7 +40,7 @@ enum PaletteCommand: String, CaseIterable {
         // the nearest thing it has to tab groups. Firefox's own tab groups are not handled.
         case .group, .ungroup: return [.chrome, .zen]
         case .mute: return [.chrome, .firefox, .zen]
-        case .move, .copy, .dupes, .sweep, .undo: return Set(Browser.allCases)
+        case .move, .copy, .dupes, .sweep, .undo, .history: return Set(Browser.allCases)
         }
     }
 
@@ -51,6 +52,7 @@ enum PaletteCommand: String, CaseIterable {
         case .dupes: return "square.on.square"
         case .sweep: return "wind"
         case .undo: return "arrow.uturn.backward"
+        case .history: return "clock.arrow.circlepath"
         case .group: return "rectangle.3.group"
         case .ungroup: return "rectangle.split.3x1"
         case .mute: return "speaker.slash"
@@ -75,14 +77,16 @@ enum PaletteCommand: String, CaseIterable {
     }
 
     /// The rows listed for the typed text. Words after a command's name pick among its rows: a place for `move`,
-    /// a form for `copy`, a time for `sweep`.
+    /// a form for `copy`, a time for `sweep`, what to look for in `history`.
     static func choices(_ query: String, context: CommandContext) -> [CommandChoice] {
         let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         let argument = words.dropFirst().joined(separator: " ")
+        // What `history` looks for is kept as typed, capitals and all.
+        let typed = query.split(whereSeparator: \.isWhitespace).dropFirst().joined(separator: " ")
         return matches(query, in: context.browser).flatMap { command -> [CommandChoice] in
             // Text that found a command through its summary says nothing about its rows.
             let named = words.first.map { command.name.hasPrefix($0) } ?? false
-            return command.choices(argument: named ? argument : "", context: context)
+            return command.choices(argument: named ? (command == .history ? typed : argument) : "", context: context)
         }
     }
 
@@ -121,6 +125,13 @@ enum PaletteCommand: String, CaseIterable {
         case .undo:
             return [CommandChoice(command: self, title: name, detail: context.undoable == 0 ? "Nothing to reopen"
                                   : "Reopen \(Self.counted(context.undoable, "tab")) Tab Scout closed")]
+        case .history:
+            // Enter opens the history panel, on these words when any follow the name.
+            guard context.historyOn else {
+                return [CommandChoice(command: self, title: name, detail: "Browser history is off; Enter opens Settings to turn it on")]
+            }
+            return [CommandChoice(command: self, option: argument.isEmpty ? nil : argument, title: argument.isEmpty ? name : "\(name) \(argument)",
+                                  detail: argument.isEmpty ? summary : "Search every browser's history for \u{201C}\(argument)\u{201D}")]
         case .group, .ungroup, .mute:
             return [CommandChoice(command: self, title: name, detail: summary(in: context.browser))]
         }
@@ -159,12 +170,15 @@ struct CommandContext {
     var stale: (Int) -> Int = { _ in 0 }
     /// How many tabs `undo` would reopen.
     var undoable = 0
+    /// Whether Tab Scout may read the browsers' history, which `history` lists.
+    var historyOn = true
 }
 
 /// One row of command mode: a command and, where it takes one, what it goes to or how it works.
 struct CommandChoice: Equatable {
     let command: PaletteCommand
-    /// The place a tab moves to, the form an address is copied in, or the hours `sweep` allows.
+    /// The place a tab moves to, the form an address is copied in, the hours `sweep` allows, or what `history`
+    /// looks for.
     var option: String?
     let title: String
     let detail: String

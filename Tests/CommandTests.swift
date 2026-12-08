@@ -9,11 +9,11 @@ struct CommandTests {
         expect(PaletteCommand.query(in: "`") == "" && PaletteCommand.query(in: "a`b") == nil && PaletteCommand.query(in: "?x") == nil,
                "Only a leading ` counts, even before a name is typed")
         expect(PaletteCommand.matches("", in: .chrome) == PaletteCommand.allCases, "Chrome lists every command")
-        expect(PaletteCommand.matches("", in: .safari) == [.move, .copy, .dupes, .sweep, .undo],
+        expect(PaletteCommand.matches("", in: .safari) == [.move, .copy, .dupes, .sweep, .undo, .history],
                "Safari lists the commands that need nothing only Chrome offers")
         expect(PaletteCommand.matches("group", in: .safari).isEmpty && PaletteCommand.matches("mu", in: .safari).isEmpty,
                "Safari never lists a command it cannot run")
-        expect(PaletteCommand.matches("", in: .firefox) == [.move, .copy, .dupes, .sweep, .undo, .mute]
+        expect(PaletteCommand.matches("", in: .firefox) == [.move, .copy, .dupes, .sweep, .undo, .history, .mute]
                && PaletteCommand.matches("", in: .zen) == PaletteCommand.allCases,
                "Firefox also mutes, through the extension it is reached by; Zen groups too, into its folders")
         expect(PaletteCommand.matches("folders", in: .zen) == [.group, .ungroup] && PaletteCommand.matches("folders", in: .chrome).isEmpty
@@ -110,8 +110,23 @@ struct CommandTests {
         expect(PaletteCommand.choices("undo", context: context)[0].detail == "Nothing to reopen", "Undo says when there is nothing to reopen")
         context.undoable = 4
         expect(PaletteCommand.choices("undo", context: context)[0].detail == "Reopen 4 tabs Tab Scout closed", "Undo counts what it reopens")
-        expect(PaletteCommand.choices("", context: context).count == 7 && PaletteCommand.choices("", context: context).allSatisfy { !$0.detail.isEmpty },
+        expect(PaletteCommand.choices("", context: context).count == 8 && PaletteCommand.choices("", context: context).allSatisfy { !$0.detail.isEmpty },
                "With nothing typed every row of every command is listed and explained")
+
+        expect(PaletteCommand.matches("h", in: .safari).first == .history && PaletteCommand.matches("hist", in: .zen) == [.history]
+               && PaletteCommand.matches("day by day", in: .chrome) == [.history], "History is offered over every browser, first for its letter")
+        let history = PaletteCommand.choices("history", context: context)
+        expect(history.count == 1 && history[0].option == nil && history[0].title == "history"
+               && history[0].detail == "Search every browser's history, day by day", "History is one row, which opens every browser's history")
+        let looked = PaletteCommand.choices("hi  Swift Forums ", context: context)
+        expect(looked.count == 1 && looked[0].option == "Swift Forums" && looked[0].title == "history Swift Forums"
+               && looked[0].detail == "Search every browser's history for \u{201C}Swift Forums\u{201D}",
+               "Words after it are what it looks for, kept as they were typed")
+        context.historyOn = false
+        expect(PaletteCommand.choices("history swift", context: context).map(\.option) == [nil]
+               && PaletteCommand.choices("history", context: context)[0].detail == "Browser history is off; Enter opens Settings to turn it on",
+               "With browser history off the row says where to turn it on, and looks for nothing")
+        context.historyOn = true
         context.browser = .chrome
         expect(PaletteCommand.choices("mute", context: context).map(\.command) == [.mute], "Chrome's own commands are single rows")
 

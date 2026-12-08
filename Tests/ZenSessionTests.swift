@@ -9,6 +9,7 @@ struct ZenSessionTests {
 
     static func main() {
         wrapping()
+        keeping()
         session()
         current()
         places()
@@ -33,6 +34,35 @@ struct ZenSessionTests {
         precondition(written > 0, "The fixture could not be compressed")
         let size = UInt32(contents.count)
         return MozLz4.magic + Data([UInt8(size & 0xFF), UInt8(size >> 8 & 0xFF), UInt8(size >> 16 & 0xFF), UInt8(size >> 24)]) + block.prefix(written)
+    }
+
+    /// A session is unwrapped once and kept until Zen saves again.
+    static func keeping() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TabScout-ZenSessionTests-\(UUID().uuidString)")
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("zen-sessions.jsonlz4")
+        let save = { (spaces: String, date: Date) in
+            // Padded, because a text of a few dozen bytes is too short to compress.
+            let padding = String(repeating: "zen ", count: 200)
+            try! wrap(Data("{\"spaces\": [\(spaces)], \"tabs\": [], \"padding\": \"\(padding)\"}".utf8)).write(to: file)
+            try! FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        }
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let sessions = ZenSessionFile()
+        expect(sessions.session(at: file, now: start) == nil, "Where Zen has saved no session there is none")
+        save("{\"uuid\": \"{a}\", \"name\": \"A\"}", start)
+        expect(sessions.session(at: file, now: start)?.spaces.map(\.name) == ["A"], "A saved session is read")
+        save("{\"uuid\": \"{a}\", \"name\": \"A\"}, {\"uuid\": \"{b}\", \"name\": \"B\"}", start.addingTimeInterval(5))
+        expect(sessions.session(at: file, within: 300, now: start.addingTimeInterval(10))?.spaces.count == 1,
+               "What asks only for the spaces takes a session read minutes ago, though Zen has saved since")
+        expect(sessions.session(at: file, now: start.addingTimeInterval(10))?.spaces.count == 2
+               && sessions.session(at: file, within: 300, now: start.addingTimeInterval(400))?.spaces.count == 2,
+               "Otherwise a session Zen has saved again is read again")
+        try! Data("not a session".utf8).write(to: file)
+        expect(sessions.session(at: file, now: start.addingTimeInterval(20)) == nil
+               && sessions.session(at: file, within: 300, now: start.addingTimeInterval(21)) == nil,
+               "A file that is no session gives none, and the one kept before is let go")
     }
 
     static func wrapping() {

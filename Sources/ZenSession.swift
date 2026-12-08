@@ -148,6 +148,38 @@ struct ZenSession: Equatable {
     }
 }
 
+/// The sessions Zen's profiles last saved, each kept until its file changes. A session runs to megabytes, most of
+/// it tabs' icons, and takes longer to unwrap than a history takes to read; the places and the history panel both
+/// ask for it, from queues of their own.
+final class ZenSessionFile {
+    static let shared = ZenSessionFile()
+    private let lock = NSLock()
+    private var kept: [String: (modified: Date, size: Int, read: Date, session: ZenSession)] = [:]
+
+    /// The session saved at `file`; nil when there is none, or it is no session. With `age`, a session read less
+    /// than that many seconds ago is taken as it was, even if Zen has saved since: good enough for what changes
+    /// as seldom as the spaces themselves, and no good for telling which tabs are open.
+    func session(at file: URL, within age: TimeInterval = 0, now: Date = Date()) -> ZenSession? {
+        lock.lock()
+        defer { lock.unlock() }
+        let known = kept[file.path]
+        if let known, age > 0, now >= known.read, now.timeIntervalSince(known.read) < age { return known.session }
+        // A new URL each time: one that is kept remembers what it was told before.
+        guard let values = try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let modified = values.contentModificationDate, let size = values.fileSize, size <= 64 << 20 else {
+            kept[file.path] = nil
+            return nil
+        }
+        if let known, known.modified == modified, known.size == size { return known.session }
+        guard let data = try? Data(contentsOf: file), let json = MozLz4.decode(data), let session = ZenSession(json: json) else {
+            kept[file.path] = nil
+            return nil
+        }
+        kept[file.path] = (modified, size, now, session)
+        return session
+    }
+}
+
 /// Zen's Spaces menu, as Accessibility lists it: its own commands first, among them the two that go to the next
 /// and the previous space, then, after a separator, one item per space other than the one in front.
 enum ZenSpacesMenu {

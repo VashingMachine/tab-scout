@@ -174,6 +174,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         get { (UserDefaults.standard.object(forKey: "SweepHours") as? Int).map { min(max($0, SweepAge.range.lowerBound), SweepAge.range.upperBound) } ?? SweepAge.standard }
         set { if !preview { UserDefaults.standard.set(newValue, forKey: "SweepHours") } }
     }
+    /// What `history` opens in place of the results: every browser's history as one list of days.
+    private var historyPanel: HistoryPanelView!
+    private var browsingHistory: Bool { historyPanel?.isHidden == false }
+    /// Reads every browser's history for the panel, apart from the queue that reads it for ranking.
+    private let timelineQueue = DispatchQueue(label: "local.tabscout.history-timeline", qos: .userInitiated)
+    /// Counts readings, so one that returns after the panel closed or opened again is dropped.
+    private var timelineRequest = 0
+    /// Remembers the pages read for the history panel between its openings. Only `timelineQueue` uses it.
+    private lazy var timelineReader = HistoryTimelineReader(history: browserHistory)
+    /// When history was last read, or set off to be, for the panel.
+    private var timelineRead = Date.distantPast
+    /// Lets go of the remembered pages when macOS runs short of memory; the next opening reads them again.
+    private var memoryPressure: DispatchSourceMemoryPressure?
+    /// The magnifier beside the search field, a clock while history is searched.
+    private var searchGlyph: NSImageView!
     /// When each preview tab was last seen, so a preview can show the sweep panel.
     private var previewSeen: [BrowserTab: Date] = [:]
     /// Each browser's pinned tabs as last read, which `sweep` leaves open.
@@ -252,6 +267,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             alert.runModal()
             NSApp.terminate(nil)
             return
+        }
+        // Not in a preview, which reads no history: making the reader would empty the folder the installed
+        // Tab Scout copies browsers' databases into, perhaps while it reads one.
+        if !preview {
+            let reader = timelineReader
+            let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: timelineQueue)
+            pressure.setEventHandler { reader.forget() }
+            pressure.resume()
+            memoryPressure = pressure
         }
         bridges = [.safari: BrowserBridge(scriptURL: scripts[0]),
                    // Chrome may be launching or asking for permission; Safari's tabs never wait for it anyway.
@@ -763,6 +787,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         glass.contentTintColor = .secondaryLabelColor
         glass.translatesAutoresizingMaskIntoConstraints = false
         background.addSubview(glass)
+        searchGlyph = glass
         let hat = SantaHatView()
         background.addSubview(hat)
         searchField = NSTextField()
@@ -830,6 +855,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             self.favicons.request(url: url, completion: done)
         }
         background.addSubview(sweepPanel)
+        historyPanel = HistoryPanelView()
+        historyPanel.isHidden = true
+        historyPanel.translatesAutoresizingMaskIntoConstraints = false
+        historyPanel.onChange = { [weak self] in self?.describeHistory() }
+        historyPanel.onOpen = { [weak self] in self?.activate(forceNew: false) }
+        historyPanel.isOpen = { [weak self] url in self?.openTabs.tab(for: url) != nil }
+        historyPanel.favicon = { [weak self] url in self?.preview == false ? self?.favicons.imageFor(url: url) : nil }
+        historyPanel.requestFavicon = { [weak self] url, done in
+            guard let self, !self.preview else { return }
+            self.favicons.request(url: url, completion: done)
+        }
+        background.addSubview(historyPanel)
 
         emptyLabel = NSTextField(wrappingLabelWithString: "")
         emptyLabel.font = .systemFont(ofSize: 13)
@@ -901,6 +938,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             sweepPanel.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
             sweepPanel.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
             sweepPanel.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            historyPanel.topAnchor.constraint(equalTo: scroll.topAnchor),
+            historyPanel.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            historyPanel.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            historyPanel.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             emptyLabel.widthAnchor.constraint(lessThanOrEqualTo: scroll.widthAnchor, constant: -60),
@@ -991,17 +1032,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
             RunLoop.main.run(until: Date().addingTimeInterval(1))
         }
-        // --open presses Enter on the command typed, and --keys "left,left,down,space" then uses the sweep panel.
+        // --open presses Enter on the command typed, and --keys "left,left,down,space" then uses the panel it opened:
+        // the sweep panel, or the history panel, where "day", "tab" and "profile" go to the day before, the next browser
+        // and, as Option+Tab does, the next profile.
+        // --type "swift" then types into the history panel's search, and --scroll 600 scrolls its list that many points
+        // as fingers would.
         if CommandLine.arguments.contains("--open") {
             activate(forceNew: false)
-            let codes: [String: UInt16] = ["left": 123, "right": 124, "down": 125, "up": 126, "space": 49, "return": 36, "escape": 53]
+            if browsingHistory, let index = CommandLine.arguments.firstIndex(of: "--type"), index + 1 < CommandLine.arguments.count {
+                searchField.stringValue = CommandLine.arguments[index + 1]
+                controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+            }
+            let codes: [String: UInt16] = ["left": 123, "right": 124, "down": 125, "up": 126, "space": 49, "return": 36, "escape": 53,
+                                           "tab": 48, "day": 121]
             if let index = CommandLine.arguments.firstIndex(of: "--keys"), index + 1 < CommandLine.arguments.count {
                 for key in CommandLine.arguments[index + 1].split(separator: ",") {
-                    if let code = codes[String(key)] { _ = handleSweepKey(code, flags: []) }
+                    if key == "profile", browsingHistory { _ = handleHistoryKey(48, flags: .option) }
+                    guard let code = codes[String(key)] else { continue }
+                    _ = browsingHistory ? handleHistoryKey(code, flags: []) : handleSweepKey(code, flags: [])
                 }
+            }
+            if browsingHistory, let index = CommandLine.arguments.firstIndex(of: "--scroll"), index + 1 < CommandLine.arguments.count,
+               let distance = Double(CommandLine.arguments[index + 1]) {
+                historyPanel.scrollAsPerson(by: CGFloat(distance))
             }
             performPreviewDrags(in: panel)
             sweepPanel.settle()
+            historyPanel.settle()
         }
         guard let view = panel.contentView else { return NSApp.terminate(nil) }
         view.layoutSubtreeIfNeeded()
@@ -1266,6 +1323,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        // While history is open, typing searches it and nothing else.
+        if browsingHistory {
+            notice = nil
+            historyPanel.query = searchField.stringValue
+            return describeHistory()
+        }
         if sweeping { closeSweep() }
         pendingActivation = nil
         notice = nil
@@ -1381,6 +1444,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     }
 
     private func updateRows(preserveSelection: Bool = false) {
+        // The history panel has the palette to itself; tabs are listed again when it closes.
+        if browsingHistory { return describeHistory() }
         // A selection still on the top row follows the top row, so Enter keeps meaning the default result.
         // While Shift is held, the new tab listed first is selected.
         let navigated = rows.indices.contains(table.selectedRow) && table.selectedRow != ResultNavigation.first(in: rows)
@@ -1447,6 +1512,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             return
         }
         rows = PaletteCommand.choices(text, context: commandContext()).map(SearchRow.command)
+        // Text that can only mean `history` sets off the reading its panel will list.
+        if !text.isEmpty, case .command(let choice)? = rows.first, choice.command == .history { warmTimeline() }
         // The sweep row counts tabs that are not pinned; which those are is read once the row shows.
         let browser = lastBrowser
         if rows.contains(where: { if case .command(let choice) = $0 { return choice.command == .sweep }; return false }),
@@ -1488,6 +1555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
             TabTidy.stale(in: sweepable, active: activeTab, hours: hours, now: now, lastSeen: { self.lastViewed($0) }).count
         }
         context.undoable = closedBatches.last?.count ?? 0
+        context.historyOn = safariHistoryEnabled || preview
         return context
     }
 
@@ -1590,6 +1658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.type == .flagsChanged { holdShift(ResultKeyboard.holdsShiftAlone(flags)); return event }
         if sweeping, handleSweepKey(event.keyCode, flags: flags) { return nil }
+        if browsingHistory, handleHistoryKey(event.keyCode, flags: flags) { return nil }
         if event.keyCode == 53 { if !acting { dismiss(restoreFocus: true) }; return nil }
         if event.keyCode == 17 && flags == .command { if !acting { dismiss(restoreFocus: true) }; return nil }
         if ResultKeyboard.closesTab(keyCode: event.keyCode, flags: flags, typed: !searchField.stringValue.isEmpty) {
@@ -1614,19 +1683,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         return event
     }
 
+    /// The Chrome profiles a preview shows: those of --profiles "Home,Work,Lab", or Personal and Work.
+    private var previewProfiles: [String] {
+        CommandLine.arguments.firstIndex(of: "--profiles").flatMap {
+            $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1].split(separator: ",").map(String.init) : nil
+        } ?? ["Personal", "Work"]
+    }
+
+    /// Zen's spaces in a preview: those of --spaces "Home,Work", or none, which leaves Zen one place.
+    private var previewSpaces: [String] {
+        CommandLine.arguments.firstIndex(of: "--spaces").flatMap {
+            $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1].split(separator: ",").map(String.init) : nil
+        } ?? []
+    }
+
     /// Shows the places to swipe between: the running browsers, with Chrome's profiles and Zen's spaces each a
     /// place of their own.
     private func loadProfiles() {
         if preview {
-            let names = CommandLine.arguments.firstIndex(of: "--profiles").flatMap {
-                $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1].split(separator: ",").map(String.init) : nil
-            } ?? ["Personal", "Work"]
+            let names = previewProfiles
             let menu = names.enumerated().map { ProfileMenuItem(title: $0.element, checked: $0.offset == 0) }
             chromeProfileCount = names.count
             // --spaces "Home,Work" shows Zen with spaces of those names, the first in front.
-            let spaces = CommandLine.arguments.firstIndex(of: "--spaces").flatMap {
-                $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1].split(separator: ",").map(String.init) : nil
-            }?.map { ZenSpace(id: "{" + $0 + "}", name: $0) } ?? []
+            let spaces = previewSpaces.map { ZenSpace(id: "{" + $0 + "}", name: $0) }
             let zen = ZenSession(spaces: spaces).places(current: spaces.first?.id)
             return showProfiles(BrowserSpaces.combine(safari: true, chrome: ProfileMenu.state(menu: menu, local: [], lastUsed: nil),
                                                       chromeRunning: true, others: extensionPlaces,
@@ -1737,7 +1816,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
 
     /// Sideways scrolling anywhere over the palette moves between profiles; up and down still scrolls the results.
     private func handleScroll(_ event: NSEvent) -> NSEvent? {
-        guard event.window === panel, profileSwipe.count > 1, !acting else { return event }
+        // History belongs to no place, so no swipe leaves it.
+        guard event.window === panel, profileSwipe.count > 1, !acting, !browsingHistory else { return event }
         let time = event.timestamp
         if !event.momentumPhase.isEmpty {
             guard profileSwipe.swallowsMomentum else { return event }
@@ -2090,19 +2170,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         let typed = searchField.stringValue
         // Enter and Cmd+Enter both run the selected command; the "`" text never opens as a page. `sweep opens its
         // panel on Enter and sweeps at once on Cmd+Enter.
-        if PaletteCommand.query(in: typed) != nil {
+        if !browsingHistory, PaletteCommand.query(in: typed) != nil {
             if rows.indices.contains(table.selectedRow), case .command(let choice) = rows[table.selectedRow] {
                 run(choice, atOnce: forceNew && NSEvent.modifierFlags.contains(.command))
             }
             return
         }
-        let offeredTabs = rows.contains { if case .tab = $0 { return true }; return false }
-        let shownTabs = rows.compactMap { row -> BrowserTab? in
+        // The history panel lists pages, not tabs, so a pick from it teaches the ranking of tabs nothing.
+        let offeredTabs = !browsingHistory && rows.contains { if case .tab = $0 { return true }; return false }
+        let shownTabs = browsingHistory ? [] : rows.compactMap { row -> BrowserTab? in
             switch row { case .previousTab(let tab), .tab(let tab): return tab; default: return nil }
         }
         let shown = shownTabs.map { shownFeatures[$0] ?? RankingFeatures() }
         let row: SearchRow
-        if forceNew { row = .newTab(NewTabDestination.from(AssistantPrompt.question(in: typed) ?? typed, in: lastBrowser)) }
+        if browsingHistory {
+            guard let page = historyPanel.selected else { return }
+            // A page open in a tab is switched to, unless Command+Enter asks for a new one; the page already on
+            // screen needs nothing but the palette out of the way.
+            let open = forceNew ? nil : openTabs.tab(for: page.url)
+            if let open, open == activeTab { return dismiss(restoreFocus: true) }
+            row = open.map(SearchRow.tab)
+                ?? .history(HistoryVisit(url: page.url, title: page.shownTitle, lastVisited: page.time, visitCount: page.visits))
+        } else if forceNew { row = .newTab(NewTabDestination.from(AssistantPrompt.question(in: typed) ?? typed, in: lastBrowser)) }
         else {
             guard rows.indices.contains(table.selectedRow) else { return }
             row = rows[table.selectedRow]
@@ -2191,6 +2280,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
     private func run(_ choice: CommandChoice, atOnce: Bool = false) {
         // The sweep panel only shows what would go, so a preview opens it too.
         if choice.command == .sweep, !atOnce { return openSweep(hours: choice.option.flatMap(Int.init) ?? sweepHours) }
+        // So does the history panel, which a preview fills with made-up pages. With history off there is nothing to
+        // list, and the switch for it is in Settings.
+        if choice.command == .history {
+            guard safariHistoryEnabled || preview else { return openSettings(on: .history) }
+            return openHistory(searching: choice.option ?? "")
+        }
         if preview { footer.stringValue = "Preview only"; return }
         PaletteLog.note("command \(choice.command.name) over \(lastBrowser.rawValue)")
         switch choice.command {
@@ -2235,7 +2330,176 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
                                          lastSeen: { self.lastViewed($0) }), hours: hours, nothing: choice.detail)
             }
         case .undo: reopenClosed()
+        case .history: break
         }
+    }
+
+    // MARK: - History
+
+    /// Shows the history panel over the results and reads every browser's history into it. The search field then
+    /// searches history, starting with `query`.
+    private func openHistory(searching query: String) {
+        guard ready else { return }
+        notice = nil
+        searchField.stringValue = query
+        searchField.currentEditor()?.selectedRange = NSRange(location: (query as NSString).length, length: 0)
+        searchField.placeholderString = "Search history"
+        searchField.setAccessibilityLabel("Search history")
+        searchGlyph.image = symbol("clock.arrow.circlepath")
+        historyPanel.show(query: query, now: Date())
+        historyPanel.here = historyHere
+        results.isHidden = true
+        emptyLabel.isHidden = true
+        historyPanel.alphaValue = preview ? 1 : 0
+        historyPanel.isHidden = false
+        if !preview {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                historyPanel.animator().alphaValue = 1
+            }
+        }
+        PaletteLog.note("history panel over \(lastBrowser.rawValue)")
+        readTimeline()
+        describeHistory()
+    }
+
+    /// Fills the history panel, off the main thread: at once with the pages as they were last read, when there are
+    /// any, and then with what the browsers have written since, which is all that is read again.
+    private func readTimeline() {
+        timelineRequest += 1
+        let token = timelineRequest
+        if preview {
+            historyPanel.here = historyHere
+            // --busy 8 makes the made-up history eight times as long, to see and time how a long one lists.
+            let busy = CommandLine.arguments.firstIndex(of: "--busy").flatMap { $0 + 1 < CommandLine.arguments.count ? Int(CommandLine.arguments[$0 + 1]) : nil } ?? 1
+            let sample = HistoryTimeline.sample(now: Date(), chrome: previewProfiles, spaces: previewSpaces, busy: max(busy, 1))
+            let listing = DispatchTime.now()
+            historyPanel.set(sample, unread: [], now: Date())
+            PaletteLog.note("history sample of \(sample.merged.count) pages")
+            return Timing.log("history listed", since: listing)
+        }
+        let excluded = Self.excludedProfiles
+        let reader = timelineReader
+        let started = DispatchTime.now()
+        let show = { [weak self] (read: HistoryTimelineRead, now: Date, step: String) in
+            guard let self, token == self.timelineRequest, self.browsingHistory else { return }
+            Timing.log(step, since: started)
+            let listing = DispatchTime.now()
+            // The places may have been read only since the panel opened.
+            self.historyPanel.here = self.historyHere
+            self.historyPanel.set(read.timeline, unread: read.failed, now: now)
+            self.describeHistory()
+            Timing.log("history listed", since: listing)
+        }
+        timelineQueue.async { [weak self] in
+            let now = Date()
+            let remembered = reader.remembered(excluding: excluded, now: now)
+            if let remembered { DispatchQueue.main.async { show(remembered, now, "history remembered") } }
+            let fresh = reader.read(excluding: excluded, now: now)
+            DispatchQueue.main.async {
+                self?.timelineRead = Date()
+                PaletteLog.note("history read from \(fresh.read.read) profiles, \(fresh.read.failed.count) unreadable, \(fresh.read.timeline.merged.count) pages, "
+                                + (remembered == nil ? "first" : fresh.changed ? "changed" : "unchanged"))
+                if remembered == nil || fresh.changed { return show(fresh.read, now, "history timeline") }
+                Timing.log("history unchanged", since: started)
+                // The places may have been read only since the panel opened.
+                if let self, token == self.timelineRequest, self.browsingHistory { self.historyPanel.here = self.historyHere }
+            }
+        }
+    }
+
+    /// Reads history before the panel is asked for, once the typed text can only mean `history`: by the time Enter
+    /// is pressed the pages are mostly read. Not again within a few seconds, as every letter typed would have it.
+    private func warmTimeline() {
+        guard !preview, safariHistoryEnabled, !browsingHistory, Date().timeIntervalSince(timelineRead) > 5 else { return }
+        timelineRead = Date()
+        let excluded = Self.excludedProfiles
+        let reader = timelineReader
+        let started = DispatchTime.now()
+        timelineQueue.async {
+            _ = reader.read(excluding: excluded, now: Date())
+            DispatchQueue.main.async { Timing.log("history warmed", since: started) }
+        }
+    }
+
+    /// Where the palette is, for the history panel to tell the person's own profile or space. Chrome's Profiles menu
+    /// says which profile is in front, and Zen's spaces are places, so the one in front is known. Safari and Firefox
+    /// do not say, so the page in front has to tell: the profile that visited it last.
+    private var historyHere: HistoryHere? {
+        guard let kind = HistoryProfile.Kind(rawValue: lastBrowser.rawValue) else { return nil }
+        var here = HistoryHere(kind: kind, page: activeTab.flatMap { $0.browser == lastBrowser ? $0.url : nil })
+        guard let state = profileState, state.profiles.indices.contains(spaceIndex), state.profiles[spaceIndex].browser == lastBrowser else { return here }
+        let place = state.profiles[spaceIndex]
+        if lastBrowser == .chrome {
+            here.profile = place.id
+            here.name = place.name
+        } else if lastBrowser == .zen, place.id.hasPrefix("zen:") {
+            here.space = String(place.id.dropFirst(4))
+        }
+        return here
+    }
+
+    /// Goes back from the history panel to the tabs, with an empty search field.
+    private func closeHistory(refreshing: Bool = true) {
+        guard browsingHistory else { return }
+        timelineRequest += 1
+        historyPanel.isHidden = true
+        historyPanel.clear()
+        results.isHidden = false
+        emptyLabel.isHidden = false
+        searchField.stringValue = ""
+        searchField.placeholderString = "Search tabs or enter an address"
+        searchField.setAccessibilityLabel("Search tabs or enter an address")
+        searchGlyph.image = symbol("magnifyingglass")
+        if refreshing, ready, panel.isVisible { updateRows() }
+    }
+
+    /// The footer says when and where the selected page was visited.
+    private func describeHistory() {
+        guard browsingHistory, !acting else { return }
+        let unread = historyPanel.unread
+        footer.toolTip = unread.isEmpty ? nil : "Not fully read: " + unread.joined(separator: ", ")
+        if let notice { footer.stringValue = notice; return }
+        guard historyPanel.loaded else { footer.stringValue = "Reading history…"; return }
+        let trouble = unread.isEmpty ? "" : "\(PaletteCommand.counted(unread.count, "profile")) not fully read"
+        guard let page = historyPanel.selected else {
+            footer.stringValue = trouble.isEmpty ? "No page to open" : trouble
+            return
+        }
+        let calendar = Calendar.current
+        let now = Date()
+        let named = HistoryDayName.title(page.day, now: now, calendar: calendar)
+        let day = HistoryDayName.subtitle(page.day, now: now, calendar: calendar) == nil
+            ? HistoryDayName.format(page.day, "EEEdMMM", calendar: calendar, locale: .current) : named
+        let place = page.browsers.count > 1 ? page.browsers.map(BrowserIcon.name).joined(separator: " and ") : page.profile
+        footer.stringValue = "\(day), \(HistoryDayName.time(page.time, calendar: calendar)) · \(place)"
+            + (page.visits > 1 ? " · \(page.visits) visits" : "") + (trouble.isEmpty ? "" : " | " + trouble)
+    }
+
+    /// The keys of the history panel, true for one it used. Up and Down walk the pages, with Option, or Page Up and
+    /// Page Down, the days; Tab keeps the list to the next browser and Option+Tab to the next of its profiles, from
+    /// every browser's history straight to the person's own; Enter opens the page; Escape, or Delete in an empty
+    /// field, goes back to the tabs. Everything typed searches.
+    private func handleHistoryKey(_ keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        guard !acting else { return true }
+        let held = flags.intersection([.command, .control, .option, .shift])
+        switch keyCode {
+        case 53: closeHistory()
+        case 36, 76: activate(forceNew: ResultKeyboard.forcesNewTab(flags))
+        case 125 where held.isEmpty: historyPanel.moveSelection(by: 1)
+        case 126 where held.isEmpty: historyPanel.moveSelection(by: -1)
+        case 125 where held == .option, 121 where held.isEmpty: historyPanel.moveDay(by: 1)
+        case 126 where held == .option, 116 where held.isEmpty: historyPanel.moveDay(by: -1)
+        case 48 where held.isSubset(of: .shift): historyPanel.cycleSource(by: held.contains(.shift) ? -1 : 1)
+        case 48 where held.subtracting(.shift) == .option: historyPanel.cycleProfile(by: held.contains(.shift) ? -1 : 1)
+        // No tab is listed here to close.
+        case 48: break
+        case 13 where held == .command: break
+        case 51 where held == .command && searchField.stringValue.isEmpty: break
+        case 51 where held.isEmpty && searchField.stringValue.isEmpty: closeHistory()
+        default: return false
+        }
+        return true
     }
 
     // MARK: - Sweep
@@ -2865,6 +3129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTableViewDataSource,
         carrying = false
         carryHint = false
         closeSweep()
+        closeHistory(refreshing: false)
         results.alphaValue = 1
         showProfiles(nil)
         if !preview { googleSuggestions.cancel() }

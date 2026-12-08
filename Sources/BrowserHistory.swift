@@ -367,7 +367,7 @@ final class BrowserHistory {
     /// Chrome and Firefox lock their databases while they run, so they are read from a private copy, which APFS
     /// makes as a clone that takes no time or space. The journal or write-ahead log beside the file is copied too,
     /// so the copy opens as the browser last saved it. The copy is deleted after reading.
-    private func withCopy<T>(of url: URL, _ read: (URL) throws -> T) throws -> T {
+    func withCopy<T>(of url: URL, _ read: (URL) throws -> T) throws -> T {
         let folder = scratch.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

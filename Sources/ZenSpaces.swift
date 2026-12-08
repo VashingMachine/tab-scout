@@ -22,8 +22,6 @@ final class ZenSpaces {
     private static let logger = Logger(subsystem: "local.tabscout.app", category: "spaces")
     private let queue = DispatchQueue(label: "local.tabscout.spaces", qos: .userInitiated)
     private let folder: URL
-    // Owned by `queue`.
-    private var cached: (file: URL, modified: Date, session: ZenSession)?
     /// The spaces as last read and the one in front then, which a switch starts from.
     private var last: (session: ZenSession, current: String?)?
     private var menuIndex: (process: pid_t, index: Int)?
@@ -147,15 +145,9 @@ final class ZenSpaces {
                   let modified = values.contentModificationDate, (values.fileSize ?? 0) <= 64 << 20 else { return nil }
             return (file, modified)
         }
-        guard let (file, modified) = files.max(by: { $0.1 < $1.1 }) else { return nil }
-        let session: ZenSession
-        if let cached, cached.file == file, cached.modified == modified {
-            session = cached.session
-        } else {
-            guard let data = try? Data(contentsOf: file), let json = MozLz4.decode(data), let parsed = ZenSession(json: json) else { return nil }
-            session = parsed
-            cached = (file, modified, parsed)
-        }
+        guard let (file, _) = files.max(by: { $0.1 < $1.1 }) else { return nil }
+        // Kept until Zen saves again, and shared with the history panel, which names the spaces' pages from it.
+        guard let session = ZenSessionFile.shared.session(at: file) else { return nil }
         let preferences = file.deletingLastPathComponent().appendingPathComponent("prefs.js")
         let preferred = (try? preferences.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { size -> String? in
             guard size <= 16 << 20, let text = try? String(contentsOf: preferences, encoding: .utf8) else { return nil }

@@ -23,9 +23,10 @@ enum SweepTint {
     }
 }
 
-/// One layer of the dial. The gray scale lies on vibrant glass, so it stays legible over whatever is behind the
-/// palette as the system's own labels do; the colors and the knob lie above it as drawn.
-private final class SweepDialPlane: NSView {
+/// One layer of something drawn on the palette's glass, such as the sweep dial. Its gray scale lies on a vibrant
+/// layer, so it stays legible over whatever is behind the palette as the system's own labels do; its colors lie
+/// above that on a plain layer, as drawn.
+final class PaintedPlane: NSView {
     private let vibrant: Bool
     private let paint: () -> Void
 
@@ -82,13 +83,13 @@ final class SweepDialView: NSView {
     private var lastTick = CACurrentMediaTime()
     private var dragOnCap: (start: CGFloat, hours: Int)?
     private var scrolled: CGFloat = 0
-    private var marks: SweepDialPlane!
-    private var face: SweepDialPlane!
+    private var marks: PaintedPlane!
+    private var face: PaintedPlane!
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        marks = SweepDialPlane(vibrant: true) { [unowned self] in drawMarks() }
-        face = SweepDialPlane(vibrant: false) { [unowned self] in drawFace() }
+        marks = PaintedPlane(vibrant: true) { [unowned self] in drawMarks() }
+        face = PaintedPlane(vibrant: false) { [unowned self] in drawFace() }
         for plane in [marks!, face!] {
             plane.frame = bounds
             addSubview(plane)
@@ -511,7 +512,7 @@ private final class SweepTabCell: NSTableCellView {
 }
 
 /// A soft rounded highlight for the row the arrow keys are on, the same whether or not the list has focus.
-private final class SweepRowView: NSTableRowView {
+final class SoftRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 2, dy: 1)
         NSColor.labelColor.withAlphaComponent(0.09).setFill()
@@ -519,8 +520,8 @@ private final class SweepRowView: NSTableRowView {
     }
 }
 
-/// The list takes clicks but leaves the keyboard with the search field, where the palette reads every key.
-private final class SweepTableView: NSTableView {
+/// A list that takes clicks but leaves the keyboard with the search field, where the palette reads every key.
+final class PassiveTableView: NSTableView {
     override var acceptsFirstResponder: Bool { false }
 }
 
@@ -534,8 +535,8 @@ private final class SweepScrollView: NSScrollView {
     }
 }
 
-/// The keys the panel answers to, drawn as small keycaps.
-private final class SweepKeysView: NSView {
+/// The keys a panel answers to, drawn as small keycaps.
+final class KeyHintsView: NSView {
     var keys: [(cap: String, label: String)] = [] { didSet { needsDisplay = true } }
 
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 18) }
@@ -590,10 +591,10 @@ final class SweepPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let dial = SweepDialView()
     private let heading = NSTextField(labelWithString: "")
     private let subheading = NSTextField(labelWithString: "")
-    private let table = SweepTableView()
+    private let table = PassiveTableView()
     private let scroll = SweepScrollView()
     private let empty = NSTextField(wrappingLabelWithString: "")
-    private let keys = SweepKeysView()
+    private let keys = KeyHintsView()
 
     /// The tabs Enter closes: those past the time, less the ones kept.
     var doomed: [BrowserTab] {
@@ -768,7 +769,7 @@ final class SweepPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     func numberOfRows(in tableView: NSTableView) -> Int { listed.count }
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { SweepRowView() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { SoftRowView() }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard listed.indices.contains(row) else { return nil }
