@@ -6,11 +6,17 @@ Tab Scout is a **native macOS menu-bar app**. Press **Cmd+T in Safari, Google Ch
 
 ## Install
 
+Download the disk image from the [latest release](https://github.com/VashingMachine/tab-scout/releases/latest), open it and drag Tab Scout to Applications. Open it from there, grant the permissions its window asks for, then press Cmd+T in your browser.
+
+It runs on macOS 13 or later, on Apple silicon and Intel Macs. The app is signed with a Developer ID and notarized by Apple, so macOS opens it after one confirmation. To update, download the newer disk image and replace the app; macOS keeps its permissions.
+
+### Build It Yourself
+
 ```sh
 git clone https://github.com/VashingMachine/tab-scout.git ~/projects/tabs-scout && bash ~/projects/tabs-scout/deploy.sh
 ```
 
-This builds Tab Scout, installs it in `/Applications` and opens it. Grant the permissions its window asks for, then press Cmd+T in your browser.
+This builds Tab Scout, installs it in `/Applications` and opens it.
 
 Requirements:
 
@@ -67,6 +73,8 @@ Tab Scout runs in the menu bar rather than the Dock. **Settings** opens on its *
 If Cmd+T stops working after an update although its switch looks on, remove Tab Scout from Device Control and Data Access, add `/Applications/Tab Scout.app` again and relaunch it. [Native App Details](docs/NATIVE_COMPANION.md) has every setup step, the build options, and how to remove the app.
 
 With [Task](https://taskfile.dev) installed, `task deploy` runs the tests before deploying, `task deploy:plan` shows where it installs and which certificate signs it, and `task` lists the rest.
+
+`bash release.sh --publish` (`task release:publish`) makes a release for other Macs: it builds for both kinds of processor, signs with a Developer ID certificate, has Apple notarize the app and its disk image, and creates the GitHub release for the version in `Resources/Info.plist`. The top of [release.sh](release.sh) lists what it needs once.
 
 ## Usage
 

@@ -4,7 +4,21 @@ SOURCE_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUTPUT_DIR="${TAB_SCOUT_OUTPUT_DIR:-$(dirname "$SOURCE_DIR")}"
 APP_DIR="$OUTPUT_DIR/Tab Scout.app"
 WORK_DIR="${TAB_SCOUT_WORK_DIR:-$SOURCE_DIR/.build}/build"
+# A release is built for both kinds of Mac: TAB_SCOUT_ARCHS="arm64 x86_64". Otherwise only for this one.
+ARCHS="${TAB_SCOUT_ARCHS:-$(uname -m)}"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$WORK_DIR"
+# compile <program> <sources and linker options...>: one build per processor kind, joined into one file.
+compile() {
+    local output="$1" arch slice slices=()
+    shift
+    for arch in $ARCHS; do
+        slice="$WORK_DIR/$(basename "$output")-$arch"
+        /usr/bin/xcrun swiftc -swift-version 5 -O -target "$arch-apple-macosx13.0" \
+            -module-cache-path "$WORK_DIR/ModuleCache" "$@" -o "$slice"
+        slices+=("$slice")
+    done
+    if (( ${#slices[@]} == 1 )); then /bin/cp -f "${slices[0]}" "$output"; else /usr/bin/lipo -create "${slices[@]}" -output "$output"; fi
+}
 cp "$SOURCE_DIR/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
 # Stamp the commit and build time so the app can show which build is installed.
 BUILD_INFO="$(git -C "$SOURCE_DIR" describe --always --dirty 2>/dev/null || echo "unknown commit"), built $(date '+%Y-%m-%d %H:%M')"
@@ -19,16 +33,12 @@ BUILD_INFO="$(git -C "$SOURCE_DIR" describe --always --dirty 2>/dev/null || echo
 /usr/bin/xcrun swiftc "$SOURCE_DIR/Resources/MakeIcon.swift" -o "$WORK_DIR/MakeIcon"
 "$WORK_DIR/MakeIcon" "$WORK_DIR/TabScout.iconset"
 /usr/bin/iconutil -c icns "$WORK_DIR/TabScout.iconset" -o "$APP_DIR/Contents/Resources/TabScout.icns"
-/usr/bin/xcrun swiftc -swift-version 5 -O -target "$(uname -m)-apple-macosx13.0" \
-    -module-cache-path "$WORK_DIR/ModuleCache" \
-    "$SOURCE_DIR"/Sources/*.swift -lsqlite3 -Xlinker -weak_framework -Xlinker FoundationModels \
-    -o "$APP_DIR/Contents/MacOS/TabScout"
+compile "$APP_DIR/Contents/MacOS/TabScout" \
+    "$SOURCE_DIR"/Sources/*.swift -lsqlite3 -Xlinker -weak_framework -Xlinker FoundationModels
 # The helper a browser starts for Tab Scout's extension, one program under a name per kind of browser, and the
 # extensions themselves.
-/usr/bin/xcrun swiftc -swift-version 5 -O -target "$(uname -m)-apple-macosx13.0" \
-    -module-cache-path "$WORK_DIR/ModuleCache" \
-    "$SOURCE_DIR/Sources/ChromeHost/main.swift" "$SOURCE_DIR/Sources/NativeMessaging.swift" \
-    -o "$APP_DIR/Contents/MacOS/TabScoutChromeHost"
+compile "$APP_DIR/Contents/MacOS/TabScoutChromeHost" \
+    "$SOURCE_DIR/Sources/ChromeHost/main.swift" "$SOURCE_DIR/Sources/NativeMessaging.swift"
 /bin/cp -f "$APP_DIR/Contents/MacOS/TabScoutChromeHost" "$APP_DIR/Contents/MacOS/TabScoutFirefoxHost"
 /bin/rm -rf "$APP_DIR/Contents/Resources/ChromeExtension"
 /bin/cp -R "$SOURCE_DIR/Resources/ChromeExtension" "$APP_DIR/Contents/Resources/ChromeExtension"
@@ -62,12 +72,14 @@ ZEN_PACKAGE="$APP_DIR/Contents/Resources/ZenExtension.xpi"
 if [[ -f "$APP_DIR/Contents/MacOS/TabScout.cstemp" ]]; then
     mv "$APP_DIR/Contents/MacOS/TabScout.cstemp" "$WORK_DIR/TabScout-interrupted.cstemp"
 fi
+# Apple notarizes only code with the hardened runtime, and every build has it, so that the copy in daily use runs
+# under the same rules as a released one. A release (TAB_SCOUT_TIMESTAMP=1) also takes Apple's timestamp, which
+# needs the network.
+SIGN=(/usr/bin/codesign --force --options runtime --sign "${TAB_SCOUT_SIGN_IDENTITY:--}")
+[[ "${TAB_SCOUT_TIMESTAMP:-}" != 1 ]] || SIGN+=(--timestamp)
 # Nested code is signed before the app that seals it.
-/usr/bin/codesign --force --sign "${TAB_SCOUT_SIGN_IDENTITY:--}" --identifier local.tabscout.chrome-host \
-    "$APP_DIR/Contents/MacOS/TabScoutChromeHost"
-/usr/bin/codesign --force --sign "${TAB_SCOUT_SIGN_IDENTITY:--}" --identifier local.tabscout.firefox-host \
-    "$APP_DIR/Contents/MacOS/TabScoutFirefoxHost"
-/usr/bin/codesign --force --sign "${TAB_SCOUT_SIGN_IDENTITY:--}" --identifier local.tabscout.app \
-    --entitlements "$SOURCE_DIR/Resources/Entitlements.plist" "$APP_DIR"
+"${SIGN[@]}" --identifier local.tabscout.chrome-host "$APP_DIR/Contents/MacOS/TabScoutChromeHost"
+"${SIGN[@]}" --identifier local.tabscout.firefox-host "$APP_DIR/Contents/MacOS/TabScoutFirefoxHost"
+"${SIGN[@]}" --identifier local.tabscout.app --entitlements "$SOURCE_DIR/Resources/Entitlements.plist" "$APP_DIR"
 /usr/bin/codesign --verify --strict "$APP_DIR"
 printf 'Built %s\n' "$APP_DIR"

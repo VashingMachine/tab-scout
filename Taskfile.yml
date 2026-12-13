@@ -33,3 +33,20 @@ tasks:
     desc: Show where deploy would install and how it would sign, without changing anything
     cmds:
       - bash deploy.sh --dry-run
+
+  release:
+    desc: Build, sign with Developer ID and notarize a disk image for other Macs, without publishing it
+    cmds:
+      - task: test
+      - bash release.sh
+
+  release:publish:
+    desc: The same, then create the GitHub release for the version in Resources/Info.plist
+    cmds:
+      - task: test
+      - bash release.sh --publish
+
+  release:rehearse:
+    desc: Try the release build without Apple's notary service; the result is not for handing out
+    cmds:
+      - bash release.sh --rehearse
